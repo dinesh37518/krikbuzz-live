@@ -1,5 +1,7 @@
 """Foundation tests for the FastAPI entry point, health route, and settings."""
 
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
@@ -20,10 +22,12 @@ def test_root_returns_service_metadata() -> None:
 def test_health_reports_database_not_configured_by_default(monkeypatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("REDIS_URL", raising=False)
+    isolated_settings = Settings(_env_file=None)
     get_settings.cache_clear()
     try:
-        client = TestClient(app)
-        response = client.get("/api/v1/health")
+        with patch("app.api.health.get_settings", return_value=isolated_settings):
+            client = TestClient(app)
+            response = client.get("/api/v1/health")
     finally:
         get_settings.cache_clear()
 

@@ -1,6 +1,6 @@
-# Krikbuzz Live — Planned System Architecture
+# Krikbuzz Live — System Architecture
 
-> **Status:** Architecture specification created in Phase 00. None of the domain modules described below (auth, database schema, simulator, WebSockets, predictions, chat, AI, or admin panel) are implemented yet. Only the minimal FastAPI health endpoint and React foundation shell exist today.
+> **Status:** Complete full-stack architecture implemented (Phases 00–09). PostgreSQL migrations `0001`–`0005`, idempotent `demo` seed, SQLAlchemy 2.x layer, Argon2id + HS256 JWT auth, admin bootstrap CLI, scorecard engine, match/ball/commentary/ask APIs, persistent demo ball simulator, gap-free WebSocket feed with Redis Pub/Sub adapter, over-based predictions, leaderboards, moderated fan chat, admin overview, full glassmorphism React frontend, and Vercel/Render deployment configs are implemented. Live Gemini AI and live Redis multi-instance Pub/Sub activate automatically when `GEMINI_API_KEY` and `REDIS_URL` are supplied in `backend/.env` or hosting environment settings.
 
 ## 1. High-Level System Overview
 
@@ -88,19 +88,25 @@ flowchart TD
 
 The backend exposes a public read-only summary endpoint for ongoing match cards (team names, logos, derived score, overs, live status) so the landing page never relies on hardcoded sample scores.
 
-## 5. Planned Data Entities (High-Level)
+## 5. Implemented & Planned Data Entities
 
-SQL migrations will live in `database/migrations/` and seed scripts (including the `demo` match) in `database/seed/`, kept separate from application code:
+Versioned SQL migrations live in `database/migrations/` and idempotent seed scripts in `database/seed/`, kept separate from application code and executed via `python -m app.db.migrations {status|migrate|seed}` (tracking SHA-256 checksums in `public.schema_migrations`).
 
-- `users` — identity, password hash, role (`user`, `admin`), created timestamp.
-- `teams` — name, short code, logo asset URL/path.
-- `matches` — public ID/slug (supporting `demo`), teams, innings state, status, format/overs limit.
-- `innings` — match innings number, batting/bowling team references, target, status.
-- `balls` — `match_id`, `innings_id`, unique monotonic `sequence_number`, `over_number`, `ball_in_over`, runs, extra type/runs, `is_legal_delivery`, wicket metadata, committed timestamp.
-- `ball_commentary` — optional AI-generated text referencing `(match_id, sequence_number)`, model/status metadata.
-- `predictions` — user, match, target over number, predicted runs, status, awarded points.
-- `chat_messages` — match, user, message body, moderation state, timestamp.
-- `simulator_locks` (or Postgres advisory locks) — coordinates single active simulator ownership.
+**Implemented schema (`0001`–`0005`):**
+
+- `schema_migrations` — applied migration version and SHA-256 checksum history (`0001`–`0005`).
+- `users` — UUID PK, `name`, unique normalized `email`, `password_hash` (Argon2id), `role` (`fan`, `admin`), `is_active`, timestamps.
+- `teams` — UUID PK, `name`, unique normalized `short_name`, nullable `logo_url`, timestamps.
+- `matches` — stable text PK (supporting `demo`), `home_team_id`, `away_team_id`, `competition_name`, `venue`, `match_status`, `current_innings`, `overs_limit`, `scheduled_at`, timestamps.
+- `innings` — UUID PK, `match_id`, `innings_number`, teams, player tracking (`striker_name`, `non_striker_name`, `bowler_name`, `next_batter_index`, `target_runs`), summary columns, `is_completed`, timestamps.
+- `balls` — UUID PK, `match_id`, `innings_id` (indexed composite FK), monotonic `sequence_number` per match, delivery position, player columns, `is_simulated`, runs/extras/wicket checks, timestamps.
+- `ball_commentary` — UUID PK, `match_id`, unique `ball_id`, unique `(match_id, sequence_number)`, `status` (`pending` | `completed` | `failed`), `commentary`, `model_name`, `attempts`, `error_category`, timestamps.
+- `predictions` — UUID PK, `match_id`, composite FK `(innings_id, match_id)`, `user_id`, unique `(user_id, innings_id, target_over_number)`, `predicted_runs` (0–60), `actual_runs`, `points_awarded`, `status` (`pending` | `scored` | `void`), `scored_at`, timestamps.
+- `chat_messages` — UUID PK, `match_id`, `user_id`, `body` (1–400 chars), `moderation_status` (`approved` | `flagged` | `removed`), `moderation_reason`, timestamps.
+
+All `public` tables have Row Level Security enabled and direct `anon`/`authenticated` PostgREST privileges revoked so all access flows through the FastAPI backend.
+
+**PostgreSQL vs Redis separation:** Supabase PostgreSQL holds the sole permanent copy of all match, ball, commentary, prediction, and chat data. Upstash Redis (`redis-py` async over `rediss://`) handles only ephemeral concerns (single-use WebSocket tickets, cross-instance WebSocket Pub/Sub, rate limiting, and optional short-lived caching). When `REDIS_URL` is absent, single-instance memory fallbacks keep local development functional.
 
 ## 6. Deployment Topology
 

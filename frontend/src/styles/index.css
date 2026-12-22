@@ -56,3 +56,27 @@ body {
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
+
+.glass-card {
+  background: linear-gradient(
+    155deg,
+    rgba(23, 16, 33, 0.62) 0%,
+    rgba(10, 10, 18, 0.78) 100%
+  );
+  border: 1px solid rgba(165, 180, 252, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.glass-input {
+  background: rgba(8, 8, 13, 0.72);
+  border: 1px solid rgba(165, 180, 252, 0.2);
+  color: #f8fafc;
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: rgba(139, 92, 246, 0.75);
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18);
+}
