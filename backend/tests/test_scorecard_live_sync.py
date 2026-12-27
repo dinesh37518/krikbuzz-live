@@ -1,9 +1,11 @@
 """Deterministic backend tests for live-score/scorecard progress synchronization."""
 
 import asyncio
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import app.services.cricket_data.sync_service as sync_module
 from app.core.config import Settings
 from app.services.cricket_data.base import (
     ExternalBattingEntry,
@@ -17,6 +19,7 @@ from app.services.cricket_data.base import (
 )
 from app.services.cricket_data.cache_service import CricketDataCacheService
 from app.services.cricket_data.coordinator import LeaderLease
+from app.services.cricket_data.persistence import ScorecardBundlePersistResult
 from app.services.cricket_data.sportscore_normalizer import normalize_sportscore_scorecard
 from app.services.cricket_data.sync_service import CricketDataSyncService
 
@@ -347,3 +350,133 @@ def test_missing_dismissal_text_does_not_cause_false_behind_live() -> None:
     svc._scorecard_progress_by_id[live_match.id] = (1, 92, 200)
 
     assert svc.is_scorecard_behind_live(live_match.id) is False
+
+
+def test_stale_skipped_merges_newer_db_match_read_only_without_dirtying(monkeypatch) -> None:
+    now = datetime.now(timezone.utc)
+    older_ts = now - timedelta(seconds=30)
+
+    mem_match = _ind_sl_match(runs=200, wickets=4, overs="15.2", fetched_at=older_ts)
+    db_newer_match = _ind_sl_match(runs=204, wickets=5, overs="15.4", fetched_at=now)
+    fetched_sc = _scorecard(overs="15.3", runs=201, dismissed=4, bowler_wickets=4, fetched_at=older_ts)
+    auth_sc = _scorecard(overs="15.4", runs=204, dismissed=5, bowler_wickets=5, fetched_at=now)
+
+    @contextmanager
+    def _fake_session():
+        yield MagicMock()
+
+    bundle_calls = 0
+    load_calls = 0
+    search_calls = 0
+
+    def _fake_bundle(*_a, **_kw):
+        nonlocal bundle_calls
+        bundle_calls += 1
+        return ScorecardBundlePersistResult(status="stale_fence", match_written=0, scorecard_written=False)
+
+    def _fake_load(*_a, **_kw):
+        nonlocal load_calls
+        load_calls += 1
+        return (auth_sc, (1, 94, 204))
+
+    def _fake_search(*_a, **_kw):
+        nonlocal search_calls
+        search_calls += 1
+        return [db_newer_match]
+
+    provider = MagicMock()
+    provider.provider_name = "sportscore"
+    provider.attribution = "Powered by SportScore"
+    provider.fetch_match_scorecard = AsyncMock(
+        return_value=ProviderScorecardResponse(scorecard=fetched_sc, match=mem_match)
+    )
+
+    svc = _wired_service(provider)
+    svc._db_persistence_state = "database"
+    svc._db_persistence_enabled = True
+    svc._persistence_mode = "database"
+    svc._matches_by_id[mem_match.id] = mem_match
+    svc._allocate_scorecard_fence_sync = MagicMock(return_value=("ok", 10))  # type: ignore[method-assign]
+    svc._load_scorecard_from_db_sync = MagicMock(return_value=None)  # type: ignore[method-assign]
+    svc._load_scorecard_state_from_db_sync = MagicMock(return_value=("absent", None))  # type: ignore[method-assign]
+
+    monkeypatch.setattr(sync_module.database_manager, "create_session", _fake_session)
+    monkeypatch.setattr(sync_module, "persist_external_scorecard_bundle", _fake_bundle)
+    monkeypatch.setattr(sync_module, "load_external_scorecard_by_match_id", _fake_load)
+    monkeypatch.setattr(sync_module, "search_persisted_external_matches", _fake_search)
+
+    result = asyncio.run(svc.get_scorecard(mem_match.id, settings=_settings(), allow_provider_fetch=True))
+    assert bundle_calls == 1
+    assert load_calls == 1
+    assert search_calls == 1
+    assert result is auth_sc
+    merged = svc._matches_by_id[mem_match.id]
+    assert merged.scores[0].runs == 204
+    assert merged.scores[0].wickets == 5
+    assert merged.scores[0].overs == "15.4"
+    assert svc._dirty_match_entries == {}
+
+
+def test_stale_skipped_never_overwrites_newer_memory_match_with_older_db_row(monkeypatch) -> None:
+    now = datetime.now(timezone.utc)
+    older_ts = now - timedelta(seconds=30)
+
+    mem_newer_match = _ind_sl_match(runs=204, wickets=5, overs="15.4", fetched_at=now)
+    db_older_match = _ind_sl_match(runs=190, wickets=4, overs="14.4", fetched_at=older_ts)
+    fetched_sc = _scorecard(overs="15.4", runs=204, dismissed=5, bowler_wickets=5, fetched_at=now)
+    auth_sc = _scorecard(overs="15.4", runs=204, dismissed=5, bowler_wickets=5, fetched_at=now)
+
+    @contextmanager
+    def _fake_session():
+        yield MagicMock()
+
+    bundle_calls = 0
+    load_calls = 0
+    search_calls = 0
+
+    def _fake_bundle(*_a, **_kw):
+        nonlocal bundle_calls
+        bundle_calls += 1
+        return ScorecardBundlePersistResult(status="stale_fence", match_written=0, scorecard_written=False)
+
+    def _fake_load(*_a, **_kw):
+        nonlocal load_calls
+        load_calls += 1
+        return (auth_sc, (1, 94, 204))
+
+    def _fake_search(*_a, **_kw):
+        nonlocal search_calls
+        search_calls += 1
+        return [db_older_match]
+
+    provider = MagicMock()
+    provider.provider_name = "sportscore"
+    provider.attribution = "Powered by SportScore"
+    provider.fetch_match_scorecard = AsyncMock(
+        return_value=ProviderScorecardResponse(scorecard=fetched_sc, match=mem_newer_match)
+    )
+
+    svc = _wired_service(provider)
+    svc._db_persistence_state = "database"
+    svc._db_persistence_enabled = True
+    svc._persistence_mode = "database"
+    svc._matches_by_id[mem_newer_match.id] = mem_newer_match
+    svc._allocate_scorecard_fence_sync = MagicMock(return_value=("ok", 10))  # type: ignore[method-assign]
+    svc._load_scorecard_from_db_sync = MagicMock(return_value=None)  # type: ignore[method-assign]
+    svc._load_scorecard_state_from_db_sync = MagicMock(return_value=("absent", None))  # type: ignore[method-assign]
+
+    monkeypatch.setattr(sync_module.database_manager, "create_session", _fake_session)
+    monkeypatch.setattr(sync_module, "persist_external_scorecard_bundle", _fake_bundle)
+    monkeypatch.setattr(sync_module, "load_external_scorecard_by_match_id", _fake_load)
+    monkeypatch.setattr(sync_module, "search_persisted_external_matches", _fake_search)
+
+    result = asyncio.run(svc.get_scorecard(mem_newer_match.id, settings=_settings(), allow_provider_fetch=True))
+    assert bundle_calls == 1
+    assert load_calls == 1
+    assert search_calls == 1
+    assert result is auth_sc
+    kept = svc._matches_by_id[mem_newer_match.id]
+    assert kept.scores[0].runs == 204
+    assert kept.scores[0].wickets == 5
+    assert kept.scores[0].overs == "15.4"
+    assert svc._dirty_match_entries == {}

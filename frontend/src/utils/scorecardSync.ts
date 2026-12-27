@@ -154,3 +154,80 @@ export function isScorecardAheadOfMatch(
   }
   return false;
 }
+
+function getInningsDismissedBatters(
+  inn: UnifiedScorecardResponse["innings"][number],
+): number | null {
+  if (inn.batting.length === 0) return null;
+  let dismissed = 0;
+  for (const bat of inn.batting) {
+    if (!bat.dismissal || !bat.dismissal.trim()) {
+      return null;
+    }
+    if (!NON_DISMISSAL_RE.test(bat.dismissal)) {
+      dismissed += 1;
+    }
+  }
+  return dismissed;
+}
+
+/**
+ * Return true only when a live scorecard is a minor upstream skew (1..maxBallsAhead
+ * legal bowling balls ahead) on the exact same innings and verified same team wicket count.
+ * Never approves innings mismatches, wicket mismatches, missing dismissal/overs metadata,
+ * or gaps larger than `maxBallsAhead` (default 2).
+ */
+export function isMinorFreshLoadSkewAllowed(
+  scorecard: UnifiedScorecardResponse | null | undefined,
+  match: ExternalMatch | null | undefined,
+  maxBallsAhead = 2,
+): boolean {
+  if (!scorecard || !match || match.match_status !== "live" || match.scores.length === 0) {
+    return false;
+  }
+  const popInns = getPopulatedInnings(scorecard);
+  if (popInns.length === 0 || popInns.length !== match.scores.length) {
+    return false;
+  }
+
+  const scoresByLabel = new Map<string, ExternalMatch["scores"][number]>();
+  for (const s of match.scores) {
+    if (s.inning) scoresByLabel.set(s.inning.trim().toLowerCase(), s);
+  }
+
+  let anyAhead = false;
+  for (const inn of popInns) {
+    let matched = scoresByLabel.get(inn.inning.trim().toLowerCase());
+    if (!matched && popInns.length === 1 && match.scores.length === 1) {
+      matched = match.scores[0];
+    }
+    if (!matched || matched.wickets === null || !matched.overs || !matched.overs.trim()) {
+      return false;
+    }
+
+    const innDismissed = getInningsDismissedBatters(inn);
+    if (innDismissed === null || innDismissed !== matched.wickets) {
+      return false;
+    }
+    if (inn.bowling.length > 0) {
+      const innBowlWkts = inn.bowling.reduce((acc, bw) => acc + (bw.wickets ?? 0), 0);
+      if (innBowlWkts > matched.wickets) {
+        return false;
+      }
+    }
+
+    const matchBalls = parseOversToBalls(matched.overs);
+    const innBowlBalls = getInningsBowlingBalls(inn);
+    if (matchBalls === null || innBowlBalls <= 0) {
+      return false;
+    }
+    const ballDiff = innBowlBalls - matchBalls;
+    if (ballDiff > maxBallsAhead) {
+      return false;
+    }
+    if (ballDiff > 0) {
+      anyAhead = true;
+    }
+  }
+  return anyAhead;
+}

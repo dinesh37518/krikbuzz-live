@@ -45,6 +45,7 @@ import {
 } from "../utils/liveMatchMerge";
 import {
   getPopulatedInnings,
+  isMinorFreshLoadSkewAllowed,
   isScorecardAheadOfMatch,
   isScorecardPopulated,
   isScorecardRegression,
@@ -84,7 +85,7 @@ const MATCH_TAB_LABELS: Record<MatchTab, string> = {
 const AHEAD_SYNC_STUCK_AFTER_MS = 60_000;
 
 type ScorecardState = "loading" | "ready" | "empty" | "not_cached" | "syncing" | "sync_stalled" | "error";
-type ScorecardSyncStatus = "idle" | "updating" | "error" | "syncing_ahead" | "sync_stalled";
+type ScorecardSyncStatus = "idle" | "updating" | "error" | "ahead_minor" | "syncing_ahead" | "sync_stalled";
 
 function formatScoreValue(runs: number | null, wickets: number | null, overs: string | null): string {
   const runsPart = runs !== null ? String(runs) : "–";
@@ -126,6 +127,7 @@ export function RealMatchCentrePage() {
   const lastMatchSignatureRef = useRef<string | null>(null);
   const scorecardRef = useRef<UnifiedScorecardResponse | null>(null);
   const scorecardStateRef = useRef<ScorecardState>("loading");
+  const scorecardSyncStatusRef = useRef<ScorecardSyncStatus>("idle");
   const scorecardInFlightRef = useRef(false);
   const scorecardAdminSeqRef = useRef(0);
   const aheadMismatchSinceRef = useRef<number | null>(null);
@@ -147,11 +149,17 @@ export function RealMatchCentrePage() {
         prevAtStart && prevAtStart.match_id === targetMatchId && isScorecardPopulated(prevAtStart),
       );
       if (hadValidAtStart) {
-        setScorecardSyncStatus((prev) =>
-          prev === "error" || prev === "syncing_ahead" || prev === "sync_stalled"
-            ? prev
-            : "updating",
-        );
+        setScorecardSyncStatus((prev) => {
+          const next =
+            prev === "error" ||
+            prev === "ahead_minor" ||
+            prev === "syncing_ahead" ||
+            prev === "sync_stalled"
+              ? prev
+              : "updating";
+          scorecardSyncStatusRef.current = next;
+          return next;
+        });
       }
       try {
         const sc = await fetchUnifiedScorecard(targetMatchId, signal);
@@ -216,12 +224,39 @@ export function RealMatchCentrePage() {
         }
 
         if (populated && isScorecardAheadOfMatch(sc, activeMatch)) {
+          const prevSc = scorecardRef.current;
+          const regressiveVsPrev = Boolean(
+            prevSc && prevSc.match_id === sc.match_id && isScorecardRegression(prevSc, sc),
+          );
+          const minorAllowedOnFresh =
+            !hadValidAtStart &&
+            !regressiveVsPrev &&
+            isMinorFreshLoadSkewAllowed(sc, activeMatch, 2);
+          const stayingOnSameMinorSkew =
+            hadValidAtStart &&
+            scorecardSyncStatusRef.current === "ahead_minor" &&
+            !regressiveVsPrev &&
+            isMinorFreshLoadSkewAllowed(sc, activeMatch, 2);
+          if (minorAllowedOnFresh || stayingOnSameMinorSkew) {
+            aheadMismatchSinceRef.current = null;
+            scorecardRef.current = sc;
+            setScorecard(sc);
+            scorecardStateRef.current = "ready";
+            setScorecardState("ready");
+            scorecardSyncStatusRef.current = "ahead_minor";
+            setScorecardSyncStatus("ahead_minor");
+            setScorecardRetryMinDelayMs(0);
+            lastScorecardRefreshAtRef.current = Date.now();
+            return;
+          }
           const nowMs = Date.now();
           if (aheadMismatchSinceRef.current === null) {
             aheadMismatchSinceRef.current = nowMs;
           }
           const stalled = nowMs - aheadMismatchSinceRef.current >= AHEAD_SYNC_STUCK_AFTER_MS;
-          setScorecardSyncStatus(stalled ? "sync_stalled" : "syncing_ahead");
+          const nextSync: ScorecardSyncStatus = stalled ? "sync_stalled" : "syncing_ahead";
+          scorecardSyncStatusRef.current = nextSync;
+          setScorecardSyncStatus(nextSync);
           if (!hadValidAtStart) {
             const nextSt: ScorecardState = stalled ? "sync_stalled" : "syncing";
             scorecardStateRef.current = nextSt;
@@ -234,6 +269,7 @@ export function RealMatchCentrePage() {
         aheadMismatchSinceRef.current = null;
         const prevSc = scorecardRef.current;
         if (prevSc && prevSc.match_id === sc.match_id && isScorecardRegression(prevSc, sc)) {
+          scorecardSyncStatusRef.current = "idle";
           setScorecardSyncStatus("idle");
           setScorecardRetryMinDelayMs(0);
           return;
@@ -244,6 +280,7 @@ export function RealMatchCentrePage() {
         const nextState: ScorecardState = populated ? "ready" : "empty";
         scorecardStateRef.current = nextState;
         setScorecardState(nextState);
+        scorecardSyncStatusRef.current = "idle";
         setScorecardSyncStatus("idle");
         setScorecardRetryMinDelayMs(0);
         lastScorecardRefreshAtRef.current = Date.now();
@@ -263,7 +300,9 @@ export function RealMatchCentrePage() {
         const recoverable = isRecoverablePollingError(err);
         if (hasValidPrev) {
           // Retain last valid scorecard while surfacing honest retry status for recoverable blips.
-          setScorecardSyncStatus(recoverable ? "error" : "idle");
+          const nextSync: ScorecardSyncStatus = recoverable ? "error" : "idle";
+          scorecardSyncStatusRef.current = nextSync;
+          setScorecardSyncStatus(nextSync);
           setScorecardRetryMinDelayMs(recoverable ? (getRetryAfterDelayMs(err) ?? 0) : 0);
           return;
         }
@@ -272,12 +311,15 @@ export function RealMatchCentrePage() {
           scorecardStateRef.current = "not_cached";
           setScorecard(null);
           setScorecardState("not_cached");
+          scorecardSyncStatusRef.current = "idle";
           setScorecardSyncStatus("idle");
           setScorecardRetryMinDelayMs(0);
         } else {
           scorecardStateRef.current = "error";
           setScorecardState("error");
-          setScorecardSyncStatus(recoverable ? "error" : "idle");
+          const nextSync: ScorecardSyncStatus = recoverable ? "error" : "idle";
+          scorecardSyncStatusRef.current = nextSync;
+          setScorecardSyncStatus(nextSync);
           setScorecardRetryMinDelayMs(recoverable ? (getRetryAfterDelayMs(err) ?? 0) : 0);
         }
       } finally {
@@ -440,6 +482,7 @@ export function RealMatchCentrePage() {
     lastMatchSignatureRef.current = null;
     scorecardRef.current = null;
     scorecardStateRef.current = "loading";
+    scorecardSyncStatusRef.current = "idle";
     scorecardInFlightRef.current = false;
     scorecardAdminSeqRef.current += 1;
     aheadMismatchSinceRef.current = null;
@@ -548,6 +591,7 @@ export function RealMatchCentrePage() {
       const nextState: ScorecardState = populated ? "ready" : "empty";
       scorecardStateRef.current = nextState;
       setScorecardState(nextState);
+      scorecardSyncStatusRef.current = "idle";
       setScorecardSyncStatus("idle");
       setScorecardRetryMinDelayMs(0);
       // Best-effort header sync in case the admin fetch also promoted match summary on the backend.
@@ -1341,6 +1385,17 @@ export function RealMatchCentrePage() {
                       )}
                     </div>
                   ) : null}
+                  {scorecardSyncStatus === "ahead_minor" && (
+                    <p
+                      role="status"
+                      className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-100"
+                    >
+                      Player figures are slightly ahead of the live score summary. Waiting for synchronization.
+                      {scorecardUpdatedLocal ? (
+                        <span className="ml-1 text-amber-200/90">(Scorecard updated {scorecardUpdatedLocal})</span>
+                      ) : null}
+                    </p>
+                  )}
                   {scorecardSyncStatus === "syncing_ahead" && (
                     <p
                       role="status"

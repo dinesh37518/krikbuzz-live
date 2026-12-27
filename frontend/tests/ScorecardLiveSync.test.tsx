@@ -2,7 +2,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { formatLocalTimestamp } from "../src/utils/dateTimeIst";
-import { isScorecardAheadOfMatch, isScorecardRegression } from "../src/utils/scorecardSync";
+import {
+  isMinorFreshLoadSkewAllowed,
+  isScorecardAheadOfMatch,
+  isScorecardRegression,
+} from "../src/utils/scorecardSync";
 import type { ExternalMatch, UnifiedScorecardResponse } from "../src/types/api";
 
 function makeMatch(
@@ -107,6 +111,74 @@ function makeSc(
   };
 }
 
+function makeDetailedSc(
+  matchId: string,
+  overs: string,
+  runs: number,
+  wickets: number,
+  batterName: string,
+  batterRuns: number,
+  fetchedAt: string | null,
+  overrides: Partial<UnifiedScorecardResponse> = {},
+  bowlerWickets = wickets,
+): UnifiedScorecardResponse {
+  const batting: UnifiedScorecardResponse["innings"][number]["batting"] = [];
+  for (let i = 1; i <= wickets; i += 1) {
+    batting.push({
+      player_name: `Dismissed ${i}`,
+      dismissal: "c Fielder b Bowler",
+      runs: 10,
+      balls: 8,
+      fours: 1,
+      sixes: 0,
+      strike_rate: 125,
+    });
+  }
+  batting.push(
+    {
+      player_name: batterName,
+      dismissal: "not out",
+      runs: batterRuns,
+      balls: 25,
+      fours: 4,
+      sixes: 2,
+      strike_rate: 160,
+    },
+    {
+      player_name: "Partner Batter",
+      dismissal: "not out",
+      runs: Math.max(0, runs - batterRuns - wickets * 10 - 6),
+      balls: 20,
+      fours: 2,
+      sixes: 0,
+      strike_rate: 120,
+    },
+  );
+  return {
+    ...makeSc(matchId, overs, runs, bowlerWickets, batterName, batterRuns, fetchedAt, overrides),
+    innings: [
+      {
+        inning: "India Inning 1",
+        batting,
+        bowling: [
+          {
+            player_name: "Eshan Malinga",
+            overs,
+            maidens: 0,
+            runs,
+            wickets: bowlerWickets,
+            economy: 12,
+          },
+        ],
+        extras_total: 6,
+        extras_detail: null,
+        total_summary: `${runs} (${overs} ov)`,
+        fall_of_wickets: [],
+      },
+    ],
+  };
+}
+
 function mockJson(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -195,6 +267,34 @@ describe("scorecardSync pure guards", () => {
     const formatted = formatLocalTimestamp("2026-12-27T14:48:00Z", new Date("2026-12-27T14:50:00Z"));
     expect(formatted).toBeTruthy();
     expect(formatted).toMatch(/Today\s*·/i);
+  });
+
+  it("allows minor fresh-load skew (1-2 balls) only with matching innings and wickets", () => {
+    const live15_2 = makeMatch("sportscore:ind-sl", "India vs Sri Lanka", 200, 4, "15.2");
+    const sc15_3 = makeDetailedSc("sportscore:ind-sl", "15.3", 201, 4, "Tilak Varma", 55, "2026-12-27T14:48:30Z");
+    const sc15_4 = makeDetailedSc("sportscore:ind-sl", "15.4", 202, 4, "Tilak Varma", 56, "2026-12-27T14:48:45Z");
+    const sc15_5 = makeDetailedSc("sportscore:ind-sl", "15.5", 203, 4, "Tilak Varma", 57, "2026-12-27T14:49:00Z");
+    const scWktMismatch = makeDetailedSc("sportscore:ind-sl", "15.3", 201, 5, "Tilak Varma", 55, "2026-12-27T14:48:30Z");
+    const scBowlWktMismatch = makeDetailedSc("sportscore:ind-sl", "15.3", 201, 4, "Tilak Varma", 55, "2026-12-27T14:48:30Z", {}, 5);
+    const scInningsMismatch: UnifiedScorecardResponse = {
+      ...sc15_3,
+      innings: [
+        ...sc15_3.innings,
+        {
+          ...sc15_3.innings[0]!,
+          inning: "Sri Lanka Inning 1",
+          total_summary: "4 (0.2 ov)",
+          bowling: [{ player_name: "Jasprit Bumrah", overs: "0.2", maidens: 0, runs: 4, wickets: 0, economy: 12 }],
+        },
+      ],
+    };
+
+    expect(isMinorFreshLoadSkewAllowed(sc15_3, live15_2)).toBe(true);
+    expect(isMinorFreshLoadSkewAllowed(sc15_4, live15_2)).toBe(true);
+    expect(isMinorFreshLoadSkewAllowed(sc15_5, live15_2)).toBe(false);
+    expect(isMinorFreshLoadSkewAllowed(scWktMismatch, live15_2)).toBe(false);
+    expect(isMinorFreshLoadSkewAllowed(scBowlWktMismatch, live15_2)).toBe(false);
+    expect(isMinorFreshLoadSkewAllowed(scInningsMismatch, live15_2)).toBe(false);
   });
 });
 
@@ -373,5 +473,175 @@ describe("RealMatchCentrePage live scorecard synchronization", () => {
     await waitFor(() => {
       expect(screen.getByText(/Player Scorecard Temporarily Out of Sync/i)).toBeTruthy();
     });
+  });
+
+  it("displays genuine scorecard immediately on fresh load when 1 or 2 balls ahead with same innings and wickets", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let matchObj = makeMatch("sportscore:ind-sl", "India vs Sri Lanka", 200, 4, "15.2", "2026-12-27T14:48:00Z");
+    const sc15_3 = makeDetailedSc("sportscore:ind-sl", "15.3", 201, 4, "Tilak Varma", 55, "2026-12-27T14:48:30Z", {
+      global_score_fetched_at: "2026-12-27T14:48:00Z",
+      scorecard_ahead_of_live: true,
+    });
+    const sc15_4 = makeDetailedSc("sportscore:ind-sl", "15.4", 202, 4, "Tilak Varma", 56, "2026-12-27T14:48:45Z", {
+      global_score_fetched_at: "2026-12-27T14:48:00Z",
+      scorecard_ahead_of_live: true,
+    });
+    let scCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/scorecard")) {
+        scCalls += 1;
+        return mockJson(scCalls === 1 ? sc15_3 : sc15_4);
+      }
+      if (url.includes("/updates")) return mockJson({ match_id: matchObj.id, source: "current_snapshot", persistence_ready: true, is_ball_by_ball: false, updates: [] });
+      if (url.includes("/analytics")) return mockJson({ innings: [], has_data: false });
+      if (url.includes("/player-photos")) return mockJson({ photos: {} });
+      if (url.includes("/chat")) return mockJson({ match_id: matchObj.id, messages: [] });
+      if (url.includes("/api/global/matches/")) return mockJson(matchObj);
+      return mockJson({ provider_status: { provider: "sportscore", is_configured: true, status: "healthy", attribution: "Powered by SportScore", last_live_sync_at: null, last_fixture_sync_at: null, last_completed_sync_at: null, hits_today: null, hits_limit: null, error_category: null, cached_match_count: 0, retry_after_seconds: null, persistence_mode: "database" }, tournaments: [], total: 0, page: 1, page_size: 200, matches: [] });
+    });
+
+    window.history.pushState({}, "", "/cricket/sportscore%3Aind-sl");
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Tilak Varma*")).toBeTruthy();
+      expect(
+        screen.getByText(/Player figures are slightly ahead of the live score summary\. Waiting for synchronization\./i),
+      ).toBeTruthy();
+      expect(screen.getByText(/\(Scorecard updated .+\)/i)).toBeTruthy();
+      expect(screen.getByText("55")).toBeTruthy();
+    });
+
+    // Next 15s poll returns 2 balls ahead (15.4 vs 15.2, same wickets): stays visible with warning.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("56")).toBeTruthy();
+      expect(
+        screen.getByText(/Player figures are slightly ahead of the live score summary\. Waiting for synchronization\./i),
+      ).toBeTruthy();
+    });
+
+    // Once live summary catches up to 15.4, the warning clears cleanly.
+    matchObj = makeMatch("sportscore:ind-sl", "India vs Sri Lanka", 202, 4, "15.4", "2026-12-27T14:49:00Z");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000);
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/Player figures are slightly ahead of the live score summary\. Waiting for synchronization\./i),
+      ).toBeNull();
+    });
+    expect(screen.getByText("56")).toBeTruthy();
+  });
+
+  it("withholds fresh-load scorecard for 3 balls ahead, wicket mismatch, or innings mismatch", async () => {
+    const live15_2 = makeMatch("sportscore:ind-sl", "India vs Sri Lanka", 200, 4, "15.2", "2026-12-27T14:48:00Z");
+    const scThreeAhead = makeDetailedSc("sportscore:ind-sl", "15.5", 203, 4, "Tilak Varma", 57, "2026-12-27T14:49:00Z", {
+      global_score_fetched_at: "2026-12-27T14:48:00Z",
+      scorecard_ahead_of_live: true,
+    });
+    const scWktMismatch = makeDetailedSc("sportscore:ind-sl", "15.3", 201, 5, "Tilak Varma", 55, "2026-12-27T14:48:30Z", {
+      global_score_fetched_at: "2026-12-27T14:48:00Z",
+      scorecard_ahead_of_live: true,
+    });
+    const scInnsMismatch: UnifiedScorecardResponse = {
+      ...makeDetailedSc("sportscore:ind-sl", "15.2", 200, 4, "Tilak Varma", 54, "2026-12-27T14:48:30Z", {
+        global_score_fetched_at: "2026-12-27T14:48:00Z",
+        scorecard_ahead_of_live: true,
+      }),
+      innings: [
+        ...makeDetailedSc("sportscore:ind-sl", "15.2", 200, 4, "Tilak Varma", 54, "2026-12-27T14:48:30Z").innings,
+        {
+          inning: "Sri Lanka Inning 1",
+          batting: [{ player_name: "Pathum Nissanka", dismissal: "not out", runs: 4, balls: 2, fours: 1, sixes: 0, strike_rate: 200 }],
+          bowling: [{ player_name: "Jasprit Bumrah", overs: "0.2", maidens: 0, runs: 4, wickets: 0, economy: 12 }],
+          extras_total: 0,
+          extras_detail: null,
+          total_summary: "4 (0.2 ov)",
+          fall_of_wickets: [],
+        },
+      ],
+    };
+
+    for (const badSc of [scThreeAhead, scWktMismatch, scInnsMismatch]) {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/scorecard")) return mockJson(badSc);
+        if (url.includes("/updates")) return mockJson({ match_id: live15_2.id, source: "current_snapshot", persistence_ready: true, is_ball_by_ball: false, updates: [] });
+        if (url.includes("/analytics")) return mockJson({ innings: [], has_data: false });
+        if (url.includes("/player-photos")) return mockJson({ photos: {} });
+        if (url.includes("/chat")) return mockJson({ match_id: live15_2.id, messages: [] });
+        if (url.includes("/api/global/matches/")) return mockJson(live15_2);
+        return mockJson({ provider_status: { provider: "sportscore", is_configured: true, status: "healthy", attribution: "Powered by SportScore", last_live_sync_at: null, last_fixture_sync_at: null, last_completed_sync_at: null, hits_today: null, hits_limit: null, error_category: null, cached_match_count: 0, retry_after_seconds: null, persistence_mode: "database" }, tournaments: [], total: 0, page: 1, page_size: 200, matches: [] });
+      });
+
+      window.history.pushState({}, "", "/cricket/sportscore%3Aind-sl");
+      const { unmount } = render(<App />);
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: "Full Scorecard" })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole("tab", { name: "Full Scorecard" }));
+      await waitFor(() => {
+        expect(screen.getByText(/Syncing player scorecard with the latest live score/i)).toBeTruthy();
+      });
+      expect(screen.queryByText("Tilak Varma*")).toBeNull();
+      unmount();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("retains previously aligned scorecard figures instead of jumping ahead when a later poll is 1 ball ahead", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let scCalls = 0;
+    const live15_2 = makeMatch("sportscore:ind-sl", "India vs Sri Lanka", 200, 4, "15.2", "2026-12-27T14:48:00Z");
+    const scAligned15_2 = makeDetailedSc("sportscore:ind-sl", "15.2", 200, 4, "Tilak Varma", 54, "2026-12-27T14:48:00Z", {
+      global_score_fetched_at: "2026-12-27T14:48:00Z",
+    });
+    const scAhead15_3 = makeDetailedSc("sportscore:ind-sl", "15.3", 201, 4, "Tilak Varma", 55, "2026-12-27T14:48:30Z", {
+      global_score_fetched_at: "2026-12-27T14:48:00Z",
+      scorecard_ahead_of_live: true,
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/scorecard")) {
+        scCalls += 1;
+        return mockJson(scCalls === 1 ? scAligned15_2 : scAhead15_3);
+      }
+      if (url.includes("/updates")) return mockJson({ match_id: live15_2.id, source: "current_snapshot", persistence_ready: true, is_ball_by_ball: false, updates: [] });
+      if (url.includes("/analytics")) return mockJson({ innings: [], has_data: false });
+      if (url.includes("/player-photos")) return mockJson({ photos: {} });
+      if (url.includes("/chat")) return mockJson({ match_id: live15_2.id, messages: [] });
+      if (url.includes("/api/global/matches/")) return mockJson(live15_2);
+      return mockJson({ provider_status: { provider: "sportscore", is_configured: true, status: "healthy", attribution: "Powered by SportScore", last_live_sync_at: null, last_fixture_sync_at: null, last_completed_sync_at: null, hits_today: null, hits_limit: null, error_category: null, cached_match_count: 0, retry_after_seconds: null, persistence_mode: "database" }, tournaments: [], total: 0, page: 1, page_size: 200, matches: [] });
+    });
+
+    window.history.pushState({}, "", "/cricket/sportscore%3Aind-sl");
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Tilak Varma*")).toBeTruthy();
+      expect(screen.getByText("54")).toBeTruthy();
+    });
+
+    // Later poll is 1 ball ahead with same wickets: keep existing aligned 54 runs (do not jump to 55 / ahead_minor).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000);
+    });
+    await waitFor(() => {
+      expect(scCalls).toBeGreaterThanOrEqual(2);
+      expect(
+        screen.getByText(/Newer player figures are syncing with the latest team score automatically\./i),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText("54")).toBeTruthy();
+    expect(screen.queryByText("55")).toBeNull();
+    expect(
+      screen.queryByText(/Player figures are slightly ahead of the live score summary\. Waiting for synchronization\./i),
+    ).toBeNull();
   });
 });

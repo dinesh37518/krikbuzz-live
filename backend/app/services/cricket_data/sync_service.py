@@ -69,6 +69,7 @@ from app.services.cricket_data.persistence import (
     persist_sync_service_state,
     save_sync_state_with_status,
     scorecard_fencing_schema_ready,
+    search_persisted_external_matches,
 )
 from app.services.cricket_data.provider_client import CricketDataOrgClient
 from app.services.cricket_data.registry import ConflictRecord, detect_match_conflict, provider_registry
@@ -169,6 +170,7 @@ class ScorecardPersistOutcome:
     status: ScorecardPersistStatus
     authoritative_scorecard: ExternalMatchScorecard | None = None
     authoritative_progress: tuple[int, int, int] | None = None
+    authoritative_match: ExternalMatch | None = None
 
 
 def _ensure_utc_datetime(value: Any) -> datetime | None:
@@ -2899,10 +2901,12 @@ class CricketDataSyncService:
                             scorecard_fence,
                         )
                         existing = load_external_scorecard_by_match_id(db, scorecard.match_id)
+                        db_matches = search_persisted_external_matches(db, match_id=scorecard.match_id)
                         return ScorecardPersistOutcome(
                             status="stale_skipped",
                             authoritative_scorecard=existing[0] if existing is not None else None,
                             authoritative_progress=existing[1] if existing is not None else None,
+                            authoritative_match=db_matches[0] if db_matches else None,
                         )
                     if match_dirty_entry is not None and bundle_res.match_written > 0:
                         self._mark_dirty_snapshot_committed([match_dirty_entry])
@@ -5603,6 +5607,14 @@ class CricketDataSyncService:
                             else persist_outcome.authoritative_progress
                         )
                         if auth_sc is not None:
+                            auth_match = persist_outcome.authoritative_match
+                            if auth_match is not None and auth_match.id == match_id:
+                                with self._cache_lock:
+                                    self._upsert_matches_unlocked(
+                                        [auth_match],
+                                        track_dirty=False,
+                                        prefer_newer_timestamps=True,
+                                    )
                             cur_sc = self._scorecards_by_id.get(match_id)
                             cur_prog = self._scorecard_progress_by_id.get(match_id)
                             auth_dt = _ensure_utc_datetime(auth_sc.fetched_at)
