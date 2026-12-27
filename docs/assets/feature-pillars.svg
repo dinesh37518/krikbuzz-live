@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="236" viewBox="0 0 1280 236" role="img" aria-labelledby="pillars-title pillars-desc">
+  <title id="pillars-title">Krikbuzz Live Core Capabilities</title>
+  <desc id="pillars-desc">Four capability cards highlighting live cricket scores, player scorecards, moderated live chat, and updates with grounded AI.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b18"/>
+      <stop offset="100%" stop-color="#0c1528"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#111d36"/>
+      <stop offset="100%" stop-color="#0a1224"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="236" rx="18" fill="url(#bg)" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Card 1: Live Cricket Scores -->
+  <g transform="translate(24, 24)">
+    <rect width="290" height="188" rx="14" fill="url(#card)" stroke="#38bdf8" stroke-opacity="0.34" stroke-width="1.2"/>
+    <rect x="0" y="0" width="290" height="4" rx="2" fill="#38bdf8"/>
+    <circle cx="42" cy="46" r="18" fill="#38bdf8" fill-opacity="0.14"/>
+    <circle cx="42" cy="46" r="10" fill="none" stroke="#38bdf8" stroke-width="2" stroke-opacity="0.65"/>
+    <circle cx="42" cy="46" r="4.5" fill="#10b981"/>
+    <text x="74" y="42" fill="#38bdf8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">PILLAR 01</text>
+    <text x="74" y="60" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="800">Live Cricket Scores</text>
+    <text x="24" y="102" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">60s Redis-coordinated leader sync</text>
+    <text x="24" y="122" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">with standby DB hydration and honest</text>
+    <text x="24" y="142" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">FRESH / DELAYED / STALE labels.</text>
+    <rect x="24" y="156" width="166" height="20" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.3"/>
+    <text x="107" y="170" text-anchor="middle" fill="#7dd3fc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">Non-Regressive Merging</text>
+  </g>
+
+  <!-- Card 2: Player Scorecards -->
+  <g transform="translate(338, 24)">
+    <rect width="290" height="188" rx="14" fill="url(#card)" stroke="#8b5cf6" stroke-opacity="0.38" stroke-width="1.2"/>
+    <rect x="0" y="0" width="290" height="4" rx="2" fill="#8b5cf6"/>
+    <circle cx="42" cy="46" r="18" fill="#8b5cf6" fill-opacity="0.16"/>
+    <g stroke="#c4b5fd" stroke-width="1.8" fill="none">
+      <rect x="33" y="37" width="18" height="18" rx="3"/>
+      <line x1="33" y1="43" x2="51" y2="43"/>
+      <line x1="39" y1="43" x2="39" y2="55"/>
+    </g>
+    <text x="74" y="42" fill="#c4b5fd" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">PILLAR 02</text>
+    <text x="74" y="60" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="800">Player Scorecards</text>
+    <text x="24" y="102" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">Batting &amp; bowling tables fenced via</text>
+    <text x="24" y="122" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">PostgreSQL sequence tokens (0013)</text>
+    <text x="24" y="142" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">plus 1–2 ball skew transparency.</text>
+    <rect x="24" y="156" width="186" height="20" rx="6" fill="#0f172a" stroke="#8b5cf6" stroke-opacity="0.34"/>
+    <text x="117" y="170" text-anchor="middle" fill="#c4b5fd" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">Cache-Only Public Reads</text>
+  </g>
+
+  <!-- Card 3: Live Match Chat -->
+  <g transform="translate(652, 24)">
+    <rect width="290" height="188" rx="14" fill="url(#card)" stroke="#10b981" stroke-opacity="0.36" stroke-width="1.2"/>
+    <rect x="0" y="0" width="290" height="4" rx="2" fill="#10b981"/>
+    <circle cx="42" cy="46" r="18" fill="#10b981" fill-opacity="0.14"/>
+    <path d="M33,39 H51 V50 H41 L35,55 V50 H33 Z" fill="none" stroke="#6ee7b7" stroke-width="1.8" stroke-linejoin="round"/>
+    <text x="74" y="42" fill="#6ee7b7" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">PILLAR 03</text>
+    <text x="74" y="60" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="800">Moderated Live Chat</text>
+    <text x="24" y="102" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">Fail-closed AI moderation, Redis</text>
+    <text x="24" y="122" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">rate limits (5 msgs / 10s), and</text>
+    <text x="24" y="142" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">dual-cursor seq/mod_rev sync.</text>
+    <rect x="24" y="156" width="178" height="20" rx="6" fill="#0f172a" stroke="#10b981" stroke-opacity="0.32"/>
+    <text x="113" y="170" text-anchor="middle" fill="#6ee7b7" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">Public Read · Auth Post</text>
+  </g>
+
+  <!-- Card 4: Updates, WS & Grounded AI -->
+  <g transform="translate(966, 24)">
+    <rect width="290" height="188" rx="14" fill="url(#card)" stroke="#f59e0b" stroke-opacity="0.36" stroke-width="1.2"/>
+    <rect x="0" y="0" width="290" height="4" rx="2" fill="#f59e0b"/>
+    <circle cx="42" cy="46" r="18" fill="#f59e0b" fill-opacity="0.14"/>
+    <polygon points="42,35 45,43 53,46 45,49 42,57 39,49 31,46 39,43" fill="#fcd34d"/>
+    <text x="74" y="42" fill="#fcd34d" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">PILLAR 04</text>
+    <text x="74" y="60" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="800">Updates &amp; Ask AI</text>
+    <text x="24" y="102" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">External snapshot updates, internal</text>
+    <text x="24" y="122" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">demo ball commentary, and IST</text>
+    <text x="24" y="142" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">schedule Q&amp;A grounded in DB.</text>
+    <rect x="24" y="156" width="184" height="20" rx="6" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.32"/>
+    <text x="116" y="170" text-anchor="middle" fill="#fcd34d" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">Honest Coverage Labels</text>
+  </g>
+</svg>

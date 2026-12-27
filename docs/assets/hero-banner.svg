@@ -1,0 +1,264 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">Krikbuzz Live — Experience Cricket. Live the Game.</title>
+  <desc id="hero-desc">Dark stadium hero banner featuring floodlight beams, cricket pitch, stumps, batsman silhouette, and crimson cricket ball.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050814"/>
+      <stop offset="45%" stop-color="#0a1630"/>
+      <stop offset="100%" stop-color="#0f1229"/>
+    </linearGradient>
+    <radialGradient id="horizonGlow" cx="72%" cy="56%" r="52%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="48%" stop-color="#6366f1" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#050814" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="leftLight" cx="12%" cy="8%" r="48%">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rightLight" cx="88%" cy="6%" r="46%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="turf" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0b352c"/>
+      <stop offset="55%" stop-color="#082824"/>
+      <stop offset="100%" stop-color="#051318"/>
+    </linearGradient>
+    <linearGradient id="pitch" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9e8761" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#6f5a3f" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="beamL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#bae6fd" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="beamR" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wordmarkCyan" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#bae6fd"/>
+      <stop offset="52%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="livePill" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#c026d3"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="ballGrad" x1="30%" y1="22%" x2="82%" y2="85%">
+      <stop offset="0%" stop-color="#f87171"/>
+      <stop offset="35%" stop-color="#dc2626"/>
+      <stop offset="78%" stop-color="#991b1b"/>
+      <stop offset="100%" stop-color="#450a0a"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#f87171" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="swingArc" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#e0f2fe" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="frameBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#8b5cf6" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#d946ef"/>
+    </linearGradient>
+    <clipPath id="cardClip">
+      <rect x="0" y="0" width="1280" height="400" rx="22"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <!-- Sky & Ambient Glow -->
+    <rect width="1280" height="400" fill="url(#sky)"/>
+    <rect width="1280" height="400" fill="url(#horizonGlow)"/>
+    <rect width="1280" height="400" fill="url(#leftLight)"/>
+    <rect width="1280" height="400" fill="url(#rightLight)"/>
+
+    <!-- Subtle Sky Grid -->
+    <g stroke="#38bdf8" stroke-opacity="0.045" stroke-width="1">
+      <line x1="0" y1="80" x2="1280" y2="80"/>
+      <line x1="0" y1="160" x2="1280" y2="160"/>
+      <line x1="0" y1="240" x2="1280" y2="240"/>
+      <line x1="256" y1="0" x2="256" y2="400"/>
+      <line x1="512" y1="0" x2="512" y2="400"/>
+      <line x1="768" y1="0" x2="768" y2="400"/>
+      <line x1="1024" y1="0" x2="1024" y2="400"/>
+    </g>
+
+    <!-- Stadium Floodlight Cones -->
+    <polygon points="158,48 640,340 310,360" fill="url(#beamL)"/>
+    <polygon points="1138,44 740,350 1070,360" fill="url(#beamR)"/>
+    <polygon points="940,56 760,340 980,355" fill="url(#beamL)" opacity="0.55"/>
+
+    <!-- Stadium Roof & Bowl Tiers -->
+    <path d="M-40,262 Q640,185 1320,262 L1320,305 L-40,305 Z" fill="#0d172e" opacity="0.92"/>
+    <path d="M-40,256 Q640,178 1320,256" fill="none" stroke="#38bdf8" stroke-opacity="0.26" stroke-width="1.5"/>
+    <path d="M-40,276 Q640,206 1320,276" fill="none" stroke="#64748b" stroke-opacity="0.22" stroke-width="1"/>
+    <path d="M-40,292 Q640,228 1320,292" fill="none" stroke="#64748b" stroke-opacity="0.18" stroke-width="1"/>
+
+    <!-- Abstract Stadium Lights & Crowd Bokeh -->
+    <g fill="#bae6fd" opacity="0.22">
+      <circle cx="640" cy="212" r="2"/><circle cx="710" cy="218" r="1.5"/><circle cx="780" cy="226" r="2"/>
+      <circle cx="850" cy="236" r="1.5"/><circle cx="920" cy="246" r="2"/><circle cx="990" cy="258" r="1.6"/>
+      <circle cx="1060" cy="264" r="1.8"/><circle cx="570" cy="218" r="1.5"/><circle cx="500" cy="226" r="1.8"/>
+    </g>
+    <g fill="#a78bfa" opacity="0.2">
+      <circle cx="675" cy="222" r="1.4"/><circle cx="745" cy="230" r="1.6"/><circle cx="815" cy="240" r="1.4"/>
+      <circle cx="885" cy="248" r="1.8"/><circle cx="955" cy="254" r="1.4"/><circle cx="1025" cy="266" r="1.5"/>
+    </g>
+
+    <!-- Floodlight Towers -->
+    <g stroke="#334155" stroke-width="3">
+      <line x1="158" y1="54" x2="146" y2="262"/>
+      <line x1="1138" y1="50" x2="1152" y2="264"/>
+    </g>
+    <rect x="134" y="34" width="50" height="22" rx="4" fill="#1e293b" stroke="#7dd3fc" stroke-opacity="0.5"/>
+    <g fill="#e0f2fe">
+      <circle cx="144" cy="41" r="2.2"/><circle cx="154" cy="41" r="2.2"/><circle cx="164" cy="41" r="2.2"/><circle cx="174" cy="41" r="2.2"/>
+      <circle cx="144" cy="49" r="2.2"/><circle cx="154" cy="49" r="2.2"/><circle cx="164" cy="49" r="2.2"/><circle cx="174" cy="49" r="2.2"/>
+    </g>
+    <rect x="1112" y="30" width="54" height="22" rx="4" fill="#1e293b" stroke="#c4b5fd" stroke-opacity="0.55"/>
+    <g fill="#ede9fe">
+      <circle cx="1123" cy="37" r="2.2"/><circle cx="1133" cy="37" r="2.2"/><circle cx="1143" cy="37" r="2.2"/><circle cx="1153" cy="37" r="2.2"/>
+      <circle cx="1123" cy="45" r="2.2"/><circle cx="1133" cy="45" r="2.2"/><circle cx="1143" cy="45" r="2.2"/><circle cx="1153" cy="45" r="2.2"/>
+    </g>
+    <!-- Far mid-right tower -->
+    <line x1="940" y1="62" x2="944" y2="244" stroke="#334155" stroke-width="2"/>
+    <rect x="922" y="48" width="36" height="14" rx="3" fill="#1e293b" stroke="#7dd3fc" stroke-opacity="0.4"/>
+    <g fill="#e0f2fe">
+      <circle cx="930" cy="55" r="1.6"/><circle cx="937" cy="55" r="1.6"/><circle cx="944" cy="55" r="1.6"/><circle cx="951" cy="55" r="1.6"/>
+    </g>
+
+    <!-- Cricket Outfield -->
+    <path d="M0,292 Q640,224 1280,292 L1280,400 L0,400 Z" fill="url(#turf)"/>
+    <!-- Boundary Rope Glow -->
+    <path d="M0,308 Q640,248 1280,308" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5"/>
+    <!-- Subtle Turf Stripes -->
+    <g opacity="0.16" fill="#34d399">
+      <polygon points="180,400 320,275 375,272 280,400"/>
+      <polygon points="430,400 500,264 560,262 530,400"/>
+      <polygon points="690,400 660,262 720,264 790,400"/>
+      <polygon points="940,400 845,270 905,274 1050,400"/>
+    </g>
+
+    <!-- Perspective Cricket Pitch (Right-Center Focus) -->
+    <polygon points="880,266 955,266 1055,400 790,400" fill="url(#pitch)" stroke="#fde68a" stroke-opacity="0.22" stroke-width="1"/>
+    <!-- Crease lines -->
+    <line x1="874" y1="274" x2="962" y2="274" stroke="#e2e8f0" stroke-opacity="0.45" stroke-width="1.2"/>
+    <line x1="825" y1="366" x2="1018" y2="366" stroke="#e2e8f0" stroke-opacity="0.58" stroke-width="1.8"/>
+    <line x1="850" y1="366" x2="844" y2="380" stroke="#e2e8f0" stroke-opacity="0.45" stroke-width="1.4"/>
+    <line x1="992" y1="366" x2="998" y2="380" stroke="#e2e8f0" stroke-opacity="0.45" stroke-width="1.4"/>
+
+    <!-- Glowing Stumps & Bails -->
+    <g>
+      <rect x="903" y="324" width="4.5" height="44" rx="2" fill="#e0f2fe"/>
+      <rect x="915" y="324" width="4.5" height="44" rx="2" fill="#38bdf8"/>
+      <rect x="927" y="324" width="4.5" height="44" rx="2" fill="#e0f2fe"/>
+      <rect x="901" y="321" width="15" height="3.2" rx="1.5" fill="#f59e0b"/>
+      <rect x="918" y="321" width="15" height="3.2" rx="1.5" fill="#f59e0b"/>
+    </g>
+
+    <!-- Batsman Silhouette (Original Vector Artwork — Cover Drive) -->
+    <g fill="#070d1f" stroke="#38bdf8" stroke-opacity="0.38" stroke-width="1.2" transform="translate(888, 128)">
+      <!-- Helmet & head -->
+      <circle cx="116" cy="40" r="17"/>
+      <path d="M100,38 L88,43 L92,47 L102,44 Z" fill="#38bdf8" stroke="none" opacity="0.65"/>
+      <!-- Torso leaning into cover drive -->
+      <path d="M106,57 C118,54 134,58 140,72 L134,126 L98,124 L94,82 Z"/>
+      <!-- Front & Back Pads / Legs -->
+      <path d="M102,124 L82,172 L70,224 L92,226 L104,174 L118,136 Z"/>
+      <path d="M124,122 L154,168 L174,218 L154,224 L132,174 L114,134 Z"/>
+      <!-- Leading arms -->
+      <path d="M104,68 L74,98 L62,118 L74,124 L92,102 L114,82 Z"/>
+      <path d="M132,68 L98,92 L76,108 L84,116 L114,98 L138,84 Z"/>
+    </g>
+    <!-- Bat & Motion Swing Arc -->
+    <path d="M892,248 C932,190 998,150 1072,152" fill="none" stroke="url(#swingArc)" stroke-width="4" stroke-linecap="round"/>
+    <g transform="translate(956, 238) rotate(-42)">
+      <rect x="-5" y="-54" width="6" height="22" rx="2" fill="#cbd5e1"/>
+      <rect x="-8" y="-34" width="12" height="58" rx="3" fill="#e2e8f0" stroke="#38bdf8" stroke-width="1"/>
+    </g>
+
+    <!-- Ball Trajectory Arc & Stitched Crimson Cricket Ball -->
+    <path d="M635,288 Q748,180 864,176" fill="none" stroke="url(#trail)" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 6"/>
+    <path d="M635,288 Q748,180 864,176" fill="none" stroke="#bae6fd" stroke-opacity="0.22" stroke-width="10" stroke-linecap="round"/>
+    <g transform="translate(864, 176)">
+      <circle r="24" fill="#ef4444" opacity="0.22"/>
+      <circle r="17" fill="url(#ballGrad)" stroke="#fecaca" stroke-opacity="0.35" stroke-width="1"/>
+      <path d="M-12,-11 Q0,0 -11,12" fill="none" stroke="#f8fafc" stroke-width="1.6" stroke-dasharray="2.5 2"/>
+      <path d="M-8,-14 Q4,0 -7,14" fill="none" stroke="#f8fafc" stroke-width="1.6" stroke-dasharray="2.5 2" opacity="0.9"/>
+      <ellipse cx="-5" cy="-6" rx="4.5" ry="2.8" fill="#ffffff" opacity="0.38" transform="rotate(-30 -5 -6)"/>
+    </g>
+
+    <!-- Left Content Readability Backdrop -->
+    <rect x="0" y="0" width="760" height="400" fill="#050814" opacity="0.28"/>
+
+    <!-- Top Status Pill -->
+    <g transform="translate(64, 72)">
+      <rect width="346" height="30" rx="15" fill="#0f172a" fill-opacity="0.88" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="18" cy="15" r="4.5" fill="#10b981"/>
+      <circle cx="18" cy="15" r="8" fill="#10b981" opacity="0.22"/>
+      <text x="34" y="19.5" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" letter-spacing="1.2">LIVE CRICKET PLATFORM · PRODUCTION DEPLOYED</text>
+    </g>
+
+    <!-- Hero Brand Title -->
+    <g transform="translate(64, 182)">
+      <text x="0" y="0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="70" font-weight="900" font-style="italic" letter-spacing="-1.2">
+        <tspan fill="#ffffff">KRIK</tspan><tspan fill="url(#wordmarkCyan)">BUZZ</tspan>
+      </text>
+      <!-- LIVE Pill -->
+      <g transform="translate(412, -50)">
+        <rect width="126" height="46" rx="12" fill="url(#livePill)"/>
+        <text x="51" y="32" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="900" letter-spacing="1.4">LIVE</text>
+        <polygon points="97,15 111,23 97,31" fill="#ffffff"/>
+      </g>
+    </g>
+
+    <!-- Required Tagline -->
+    <text x="66" y="232" fill="#e2e8f0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="27" font-weight="700" letter-spacing="0.2">
+      Experience Cricket. Live the Game.
+    </text>
+
+    <!-- Subtitle -->
+    <text x="66" y="272" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400">
+      Real-time cricket scores, sequence-fenced player scorecards, moderated fan chat,
+    </text>
+    <text x="66" y="294" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400">
+      WebSocket delivery streams, and grounded AI schedule &amp; match insights.
+    </text>
+
+    <!-- Bottom Mini Metric Chips -->
+    <g transform="translate(66, 326)" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">
+      <rect x="0" y="0" width="126" height="30" rx="8" fill="#0f172a" fill-opacity="0.86" stroke="#38bdf8" stroke-opacity="0.32"/>
+      <text x="63" y="19.5" text-anchor="middle" fill="#7dd3fc">60s Live Sync</text>
+
+      <rect x="138" y="0" width="142" height="30" rx="8" fill="#0f172a" fill-opacity="0.86" stroke="#8b5cf6" stroke-opacity="0.38"/>
+      <text x="209" y="19.5" text-anchor="middle" fill="#c4b5fd">Fenced Scorecards</text>
+
+      <rect x="292" y="0" width="136" height="30" rx="8" fill="#0f172a" fill-opacity="0.86" stroke="#10b981" stroke-opacity="0.38"/>
+      <text x="360" y="19.5" text-anchor="middle" fill="#6ee7b7">Moderated Chat</text>
+
+      <rect x="440" y="0" width="128" height="30" rx="8" fill="#0f172a" fill-opacity="0.86" stroke="#f59e0b" stroke-opacity="0.36"/>
+      <text x="504" y="19.5" text-anchor="middle" fill="#fcd34d">Zero Fake Data</text>
+    </g>
+
+    <!-- Top & Bottom Accent Bars -->
+    <rect x="0" y="0" width="1280" height="4" fill="url(#accentBar)"/>
+    <rect x="0" y="396" width="1280" height="4" fill="url(#accentBar)" opacity="0.7"/>
+  </g>
+
+  <!-- Outer Card Border -->
+  <rect x="1" y="1" width="1278" height="398" rx="22" fill="none" stroke="url(#frameBorder)" stroke-width="2"/>
+</svg>

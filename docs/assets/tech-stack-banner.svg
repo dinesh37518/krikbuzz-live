@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="214" viewBox="0 0 1280 214" role="img" aria-labelledby="stack-title stack-desc">
+  <title id="stack-title">Krikbuzz Live Technology Stack</title>
+  <desc id="stack-desc">Five-layer technology stack overview covering frontend, backend, PostgreSQL database, Redis real-time layer, and external cricket and AI integrations.</desc>
+  <defs>
+    <linearGradient id="sbg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070a14"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="topLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="25%" stop-color="#6366f1"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="75%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="214" rx="18" fill="url(#sbg)" stroke="#334155" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="0" y="0" width="1280" height="4" rx="2" fill="url(#topLine)"/>
+
+  <text x="640" y="36" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="2.4">PRODUCTION TECHNOLOGY STACK</text>
+
+  <!-- Tile 1: Frontend -->
+  <g transform="translate(24, 56)">
+    <rect width="234" height="132" rx="12" fill="#0d172c" stroke="#38bdf8" stroke-opacity="0.35"/>
+    <circle cx="24" cy="28" r="6" fill="#38bdf8"/>
+    <text x="38" y="32" fill="#7dd3fc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2">FRONTEND</text>
+    <text x="20" y="62" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">React 19 · TypeScript 7</text>
+    <text x="20" y="84" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">Vite 8 · Tailwind CSS 4</text>
+    <text x="20" y="106" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">React Router 7 · Vitest</text>
+  </g>
+
+  <!-- Tile 2: Backend -->
+  <g transform="translate(274, 56)">
+    <rect width="234" height="132" rx="12" fill="#0d172c" stroke="#6366f1" stroke-opacity="0.4"/>
+    <circle cx="24" cy="28" r="6" fill="#818cf8"/>
+    <text x="38" y="32" fill="#a5b4fc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2">BACKEND</text>
+    <text x="20" y="62" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">FastAPI 0.140 · Python</text>
+    <text x="20" y="84" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">Python 3.14 · SQLAlchemy 2</text>
+    <text x="20" y="106" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">Pydantic v2 · httpx · pytest</text>
+  </g>
+
+  <!-- Tile 3: Database -->
+  <g transform="translate(524, 56)">
+    <rect width="234" height="132" rx="12" fill="#0d172c" stroke="#10b981" stroke-opacity="0.38"/>
+    <circle cx="24" cy="28" r="6" fill="#10b981"/>
+    <text x="38" y="32" fill="#6ee7b7" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2">DATABASE</text>
+    <text x="20" y="62" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Supabase PostgreSQL</text>
+    <text x="20" y="84" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">Migrations 0001 – 0013</text>
+    <text x="20" y="106" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">psycopg2 · Fence Sequences</text>
+  </g>
+
+  <!-- Tile 4: Cache & Real-Time -->
+  <g transform="translate(774, 56)">
+    <rect width="234" height="132" rx="12" fill="#0d172c" stroke="#f43f5e" stroke-opacity="0.38"/>
+    <circle cx="24" cy="28" r="6" fill="#fb7185"/>
+    <text x="38" y="32" fill="#fda4af" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2">CACHE &amp; REAL-TIME</text>
+    <text x="20" y="62" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Upstash Redis · WS</text>
+    <text x="20" y="84" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">Leader Leases · Lua Limits</text>
+    <text x="20" y="106" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">Pub/Sub · Single-Use Tickets</text>
+  </g>
+
+  <!-- Tile 5: Providers & AI -->
+  <g transform="translate(1024, 56)">
+    <rect width="232" height="132" rx="12" fill="#0d172c" stroke="#f59e0b" stroke-opacity="0.38"/>
+    <circle cx="24" cy="28" r="6" fill="#fbbf24"/>
+    <text x="38" y="32" fill="#fcd34d" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2">DATA &amp; AI</text>
+    <text x="20" y="62" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">SportScore (Active)</text>
+    <text x="20" y="84" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">CricketData.org Fallback</text>
+    <text x="20" y="106" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">Gemini · Argon2 · PyJWT</text>
+  </g>
+</svg>
