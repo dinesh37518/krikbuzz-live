@@ -97,6 +97,7 @@ def _build_provider_scorecard_response(scorecard: ExternalMatchScorecard) -> Uni
         fetched_at=scorecard.fetched_at,
         global_score_fetched_at=live_meta.last_provider_fetch_at if live_meta else None,
         scorecard_behind_live=cricket_data_sync_service.is_scorecard_behind_live(scorecard.match_id),
+        scorecard_ahead_of_live=cricket_data_sync_service.is_scorecard_ahead_of_live(scorecard.match_id),
         refresh_scheduled=refresh_scheduled,
         next_refresh_at=next_refresh_at,
         innings=[asdict(inn) for inn in scorecard.innings],

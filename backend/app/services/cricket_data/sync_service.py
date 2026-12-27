@@ -219,6 +219,74 @@ def _scorecard_bowling_balls(scorecard: ExternalMatchScorecard) -> int | None:
     return sc_balls if sc_balls > 0 else None
 
 
+def _scorecard_populated_innings_count(scorecard: ExternalMatchScorecard) -> int:
+    return sum(1 for inn in scorecard.innings if inn.batting or inn.bowling)
+
+
+_NON_DISMISSAL_RE = re.compile(
+    r"\b(?:not\s*out|did\s*not\s*bat|retired\s*hurt|absent\s*hurt|yet\s*to\s*bat)\b",
+    re.IGNORECASE,
+)
+
+
+def _scorecard_dismissed_batters(scorecard: ExternalMatchScorecard) -> int | None:
+    """Return dismissed batter count only when every batting entry supplies dismissal text.
+
+    Returning None when any batter lacks dismissal text avoids treating omitted upstream
+    strings as 'not out' and producing false 'behind live' flags.
+    """
+    has_batting = False
+    dismissed = 0
+    for inn in scorecard.innings:
+        for bat in inn.batting:
+            has_batting = True
+            if not bat.dismissal or not bat.dismissal.strip():
+                return None
+            if not _NON_DISMISSAL_RE.search(bat.dismissal):
+                dismissed += 1
+    return dismissed if has_batting else None
+
+
+def _match_wickets_count(match: ExternalMatch) -> int:
+    return sum((s.wickets or 0) for s in match.scores)
+
+
+def _is_scorecard_ahead_of_match(
+    scorecard: ExternalMatchScorecard,
+    match: ExternalMatch,
+) -> bool:
+    """True when a live scorecard's innings progress exceeds the latest live match summary.
+
+    Compares populated innings count, legal bowling overs (never batter balls faced, which
+    can include no-balls), and bowler wickets (always <= team wickets).
+    """
+    if match.match_status != "live" or not match.scores:
+        return False
+    pop_inns = [inn for inn in scorecard.innings if inn.batting or inn.bowling]
+    if not pop_inns:
+        return False
+    if len(pop_inns) > len(match.scores):
+        return True
+
+    score_by_label = {s.inning.strip().lower(): s for s in match.scores if s.inning}
+    for inn in pop_inns:
+        matched = score_by_label.get(inn.inning.strip().lower())
+        if matched is None and len(pop_inns) == 1 and len(match.scores) == 1:
+            matched = match.scores[0]
+        if matched is None:
+            continue
+        if matched.overs and matched.overs.strip():
+            match_balls = overs_to_balls(matched.overs)
+            inn_bowl_balls = sum(overs_to_balls(bw.overs) for bw in inn.bowling if bw.overs)
+            if inn_bowl_balls > 0 and inn_bowl_balls > match_balls:
+                return True
+        if matched.wickets is not None and inn.bowling:
+            inn_bowl_wkts = sum((bw.wickets or 0) for bw in inn.bowling)
+            if inn_bowl_wkts > matched.wickets:
+                return True
+    return False
+
+
 def _scorecard_progress_key(
     scorecard: ExternalMatchScorecard,
     fallback_match: ExternalMatch,
@@ -4681,10 +4749,28 @@ class CricketDataSyncService:
         """Return True when cached global cricScore progress exceeds the cached scorecard snapshot."""
         with self._cache_lock:
             raw_match = self._matches_by_id.get(match_id)
+        sc = self._scorecards_by_id.get(match_id)
         sc_prog = self._scorecard_progress_by_id.get(match_id)
-        if raw_match is None or sc_prog is None or match_id not in self._scorecards_by_id:
+        if raw_match is None or sc_prog is None or sc is None:
             return False
-        return _match_progress_key(raw_match) > sc_prog
+        live_prog = _match_progress_key(raw_match)
+        if live_prog > sc_prog:
+            return True
+        if raw_match.match_status == "live" and live_prog == sc_prog:
+            # Catch same-ball/same-run wickets only when every batting entry supplies dismissal text.
+            sc_dismissed = _scorecard_dismissed_batters(sc)
+            if sc_dismissed is not None:
+                return _match_wickets_count(raw_match) > sc_dismissed
+        return False
+
+    def is_scorecard_ahead_of_live(self, match_id: str) -> bool:
+        """Return True when a live scorecard snapshot reports innings progress ahead of match summary."""
+        with self._cache_lock:
+            raw_match = self._matches_by_id.get(match_id)
+        sc = self._scorecards_by_id.get(match_id)
+        if raw_match is None or sc is None:
+            return False
+        return _is_scorecard_ahead_of_match(sc, raw_match)
 
     def get_scorecard_refresh_status(
         self,
@@ -5369,9 +5455,41 @@ class CricketDataSyncService:
                     cur_sc_dt = _ensure_utc_datetime(cur_sc_pre.fetched_at) if cur_sc_pre is not None else None
                     new_prov_dt = _ensure_utc_datetime(res.match.provider_updated_at) if res.match is not None else None
                     cur_prov_dt = _ensure_utc_datetime(cur_match.provider_updated_at)
+                    new_inns = _scorecard_populated_innings_count(res.scorecard)
+                    cur_inns = _scorecard_populated_innings_count(cur_sc_pre) if cur_sc_pre is not None else 0
+                    new_bowl_balls = _scorecard_bowling_balls(res.scorecard) or 0
+                    cur_bowl_balls = (_scorecard_bowling_balls(cur_sc_pre) or 0) if cur_sc_pre is not None else 0
+                    new_dismissed = _scorecard_dismissed_batters(res.scorecard)
+                    cur_dismissed = _scorecard_dismissed_batters(cur_sc_pre) if cur_sc_pre is not None else None
+                    prov_strictly_newer = (
+                        new_prov_dt is not None
+                        and cur_prov_dt is not None
+                        and new_prov_dt > cur_prov_dt
+                    )
+                    sc_dt_strictly_newer = (
+                        new_sc_dt is not None
+                        and cur_sc_dt is not None
+                        and new_sc_dt > cur_sc_dt
+                    )
+                    dismissal_regressed = (
+                        new_dismissed is not None
+                        and cur_dismissed is not None
+                        and new_dismissed < cur_dismissed
+                        and not prov_strictly_newer
+                        and not sc_dt_strictly_newer
+                    )
                     if cur_sc_pre is not None and (
-                        (cur_prog_pre is not None and progress_key < cur_prog_pre)
+                        new_inns < cur_inns
+                        or (cur_prog_pre is not None and progress_key < cur_prog_pre)
                         or (new_sc_dt is not None and cur_sc_dt is not None and new_sc_dt < cur_sc_dt)
+                        or (
+                            cur_prog_pre is not None
+                            and progress_key == cur_prog_pre
+                            and (
+                                (cur_bowl_balls > 0 and new_bowl_balls < cur_bowl_balls)
+                                or dismissal_regressed
+                            )
+                        )
                         or (
                             cur_prog_pre is not None
                             and progress_key <= cur_prog_pre

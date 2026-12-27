@@ -606,8 +606,16 @@ def normalize_sportscore_scorecard(
 
             total_summary: str | None = None
             if batting_runs is not None:
-                if batting_balls is not None and batting_balls > 0:
-                    ov_q, ov_r = divmod(batting_balls, 6)
+                # Prefer legal balls summed from bowling lines when present, because SportScore's
+                # batting_balls can include wides/no-balls and display e.g. "16 ov" for 15.4 legal ov.
+                legal_bowl_balls = sum(
+                    parse_sportscore_overs_to_balls(bw.overs) or 0
+                    for bw in bowling_out
+                    if bw.overs is not None
+                )
+                summary_balls = legal_bowl_balls if legal_bowl_balls > 0 else (batting_balls or 0)
+                if summary_balls > 0:
+                    ov_q, ov_r = divmod(summary_balls, 6)
                     ov_disp = f"{ov_q}" if ov_r == 0 else f"{ov_q}.{ov_r}"
                     total_summary = f"{batting_runs} ({ov_disp} ov)"
                 else:

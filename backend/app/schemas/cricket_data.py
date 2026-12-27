@@ -226,6 +226,7 @@ class UnifiedScorecardResponse(BaseModel):
     fetched_at: datetime | None = None
     global_score_fetched_at: datetime | None = None
     scorecard_behind_live: bool = False
+    scorecard_ahead_of_live: bool = False
     refresh_scheduled: bool = False
     next_refresh_at: datetime | None = None
     innings: list[ExternalScorecardInningsSchema] = []

@@ -459,6 +459,7 @@ export interface UnifiedScorecardResponse {
   fetched_at: string | null;
   global_score_fetched_at?: string | null;
   scorecard_behind_live?: boolean;
+  scorecard_ahead_of_live?: boolean;
   refresh_scheduled?: boolean;
   next_refresh_at?: string | null;
   innings: ExternalScorecardInnings[];

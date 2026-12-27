@@ -107,6 +107,43 @@ export function formatMatchDateIst(iso: string | Date | null | undefined): strin
 }
 
 /**
+ * Format an update timestamp strictly in the user's browser local timezone.
+ * Returns null when absent or invalid (never fabricates a timestamp).
+ */
+export function formatLocalTimestamp(
+  iso: string | Date | null | undefined,
+  now: Date = new Date(),
+): string | null {
+  const date = parseDate(iso);
+  if (!date) return null;
+  try {
+    const timeStr = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+      timeZoneName: "short",
+    })
+      .format(date)
+      .replace(/\s+/g, " ")
+      .trim();
+    const sameLocalDay =
+      date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() &&
+      date.getDate() === now.getDate();
+    if (sameLocalDay) {
+      return `Today · ${timeStr}`;
+    }
+    const dayMonth = new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      month: "short",
+    }).format(date);
+    return `${dayMonth} · ${timeStr}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Format full match date and scheduled start time strictly in IST (Asia/Kolkata):
  * - With start time: "25 Dec 2026 · 09:00 AM IST"
  * - When source supplied a date without a time component: "25 Dec 2026"
