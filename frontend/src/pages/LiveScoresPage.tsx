@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Radio, RefreshCw } from "lucide-react";
-import { GlobalMatchCard, isOverdueLive, isVerifiedLive } from "../components/GlobalMatchCard";
+import { GlobalMatchCard, isVerifiedLive } from "../components/GlobalMatchCard";
 import { ProviderAttribution } from "../components/ProviderAttribution";
 import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import { useRecoveryPoll } from "../hooks/useRecoveryPoll";
@@ -140,12 +140,13 @@ export function LiveScoresPage({
   const rangeStart = totalMatches === 0 ? 0 : (page - 1) * pageSizeUsed + 1;
   const rangeEnd = Math.min(totalMatches, rangeStart + rows.length - 1);
   const liveRows = rows.filter((m) => isVerifiedLive(m));
-  const overdueLiveRows = rows.filter((m) => isOverdueLive(m));
 
   useAutoRefresh({
     enabled: data?.provider_status.status !== "not_configured" && !error,
     intervalMs:
-      mode === "live" || liveRows.length > 0 || overdueLiveRows.length > 0
+      mode === "live" ||
+      liveRows.length > 0 ||
+      (data?.provider_status.stale_match_count ?? 0) > 0
         ? 15_000
         : 300_000,
     onRefresh: () => loadScoreboard(undefined, true),
@@ -353,9 +354,7 @@ export function LiveScoresPage({
               </h2>
               {liveRows.length === 0 ? (
                 <p className="glass-card rounded-2xl p-6 text-xs text-slate-400">
-                  {overdueLiveRows.length > 0
-                    ? "No fresh, verified live matches are currently active for this filter — see unconfirmed live matches below."
-                    : "No fresh, verified live matches are currently active for this filter."}
+                  No fresh, verified live matches are currently active for this filter.
                 </p>
               ) : (
                 <div className="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-3">
@@ -364,23 +363,6 @@ export function LiveScoresPage({
                   ))}
                 </div>
               )}
-            </section>
-          )}
-
-          {mode === "live" && overdueLiveRows.length > 0 && (
-            <section className="space-y-3">
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-amber-200">
-                Unconfirmed Live — Updates Delayed / Stale ({overdueLiveRows.length})
-              </h2>
-              <p className="text-[11px] text-amber-200/85">
-                Last known match status: LIVE · Completion not confirmed. Showing last known scores
-                and timestamps while awaiting fresh provider updates.
-              </p>
-              <div className="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-3">
-                {overdueLiveRows.map((m) => (
-                  <GlobalMatchCard key={m.id} match={m} />
-                ))}
-              </div>
             </section>
           )}
 

@@ -138,6 +138,68 @@ function hasScoreProgressRegression(existing: ExternalMatch, incoming: ExternalM
   return false;
 }
 
+export function hasRealScorePlay(match: ExternalMatch): boolean {
+  return match.scores.some((s) => {
+    const balls = parseOversToBalls(s.overs) ?? 0;
+    return (s.runs ?? 0) > 0 || (s.wickets ?? 0) > 0 || balls > 0;
+  });
+}
+
+/**
+ * Return true only when the match carries genuine provider score/innings data.
+ * Empty arrays, all-null entries, and legacy unstarted 0/0 (0) placeholders flagged
+ * `raw_status.has_scores === false` return false so UI never renders fake 0/0 scores.
+ */
+export function hasValidScoreData(match: ExternalMatch): boolean {
+  if (!Array.isArray(match.scores) || match.scores.length === 0) return false;
+  const hasAnyScoreField = match.scores.some(
+    (s) =>
+      (typeof s.runs === "number" && Number.isFinite(s.runs)) ||
+      (typeof s.wickets === "number" && Number.isFinite(s.wickets)) ||
+      (typeof s.overs === "string" && s.overs.trim().length > 0),
+  );
+  if (!hasAnyScoreField) return false;
+  const rawHasScores =
+    match.raw_status && typeof match.raw_status === "object"
+      ? (match.raw_status as Record<string, unknown>).has_scores
+      : undefined;
+  if (rawHasScores === false && !hasRealScorePlay(match)) {
+    return false;
+  }
+  return true;
+}
+
+export type ScoreAvailabilityState =
+  | "live_with_score"
+  | "live_no_score"
+  | "upcoming"
+  | "stale"
+  | "completed"
+  | "unknown";
+
+export function getScoreAvailabilityState(match: ExternalMatch): ScoreAvailabilityState {
+  if (match.match_status === "completed" || match.match_status === "abandoned") {
+    return "completed";
+  }
+  if (match.match_status === "upcoming" || match.match_status === "postponed") {
+    return "upcoming";
+  }
+  if (match.match_status === "live") {
+    if (
+      match.is_stale ||
+      match.freshness_status === "STALE" ||
+      match.freshness_status === "DELAYED"
+    ) {
+      return "stale";
+    }
+    if (match.status_confidence === "unverified" || match.freshness_status === "UNKNOWN") {
+      return "unknown";
+    }
+    return hasValidScoreData(match) ? "live_with_score" : "live_no_score";
+  }
+  return "unknown";
+}
+
 /**
  * Return true when applying `incoming`'s score/status fields over `existing` would
  * regress newer match state.
@@ -162,8 +224,9 @@ export function isIncomingMatchStale(
     return true;
   }
 
-  // Never let an empty non-terminal score array erase populated scores (e.g. live/postponed/unknown).
-  if (!inStrictTerminal && existing.scores.length > 0 && incoming.scores.length === 0) {
+  // Never let an empty non-terminal score array erase real populated play (e.g. live/postponed/unknown).
+  // Allow empty fresh payloads to replace unstarted 0/0 (0) placeholders so timestamps stay accurate.
+  if (!inStrictTerminal && hasRealScorePlay(existing) && incoming.scores.length === 0) {
     return true;
   }
 

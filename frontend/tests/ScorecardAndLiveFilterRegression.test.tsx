@@ -349,31 +349,41 @@ describe("Bug 1 & Bug 2 regression: scorecard honesty and Live filter consistenc
     });
   });
 
-  it("displays stale verified live matches under Live filter on /explore and across filter switches", async () => {
+  it("omits stale live matches from normal Live filter on /explore and refreshes cleanly across filter switches", async () => {
+    const freshLiveMatch: ExternalMatch = {
+      ...staleLiveMatch,
+      id: "sportscore:aus-nz",
+      provider: "sportscore",
+      provider_match_id: "aus-nz",
+      name: "Australia vs New Zealand, Test Series",
+      tournament_name: "Test Series Australia vs New Zealand",
+      is_stale: false,
+      freshness_status: "FRESH",
+      data_age_seconds: 20,
+      last_provider_fetch_at: new Date().toISOString(),
+    };
     const requestedUrls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       requestedUrls.push(url);
       if (url.includes("status=live")) {
-        expect(url).toContain("include_stale_live=true");
-        return mockJson(listResponse([staleLiveMatch]));
+        expect(url).not.toContain("include_stale_live=true");
+        return mockJson(listResponse([freshLiveMatch]));
       }
       if (url.includes("status=upcoming")) {
         return mockJson(listResponse([upcomingMatch]));
       }
-      return mockJson(listResponse([staleLiveMatch, upcomingMatch]));
+      return mockJson(listResponse([freshLiveMatch, upcomingMatch]));
     });
 
     window.history.pushState({}, "", "/explore?status=live");
     render(<App />);
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/Unconfirmed Live — Updates Delayed \/ Stale \(1\)/i),
-      ).toBeTruthy();
+      expect(screen.getByText("Live Matches (1)")).toBeTruthy();
     });
-    expect(screen.getByText("STALE")).toBeTruthy();
-    expect(screen.queryByText(/No real matches matched/i)).toBeNull();
+    expect(screen.queryByText(/Unconfirmed Live/i)).toBeNull();
+    expect(screen.queryByText("STALE")).toBeNull();
 
     // Switch to Upcoming then back to Live — must restore the live match cleanly.
     fireEvent.click(screen.getByRole("button", { name: "Upcoming" }));
@@ -383,14 +393,12 @@ describe("Bug 1 & Bug 2 regression: scorecard honesty and Live filter consistenc
 
     fireEvent.click(screen.getByRole("button", { name: "Live" }));
     await waitFor(() => {
-      expect(
-        screen.getByText(/Unconfirmed Live — Updates Delayed \/ Stale \(1\)/i),
-      ).toBeTruthy();
+      expect(screen.getByText("Live Matches (1)")).toBeTruthy();
     });
     expect(requestedUrls.filter((u) => u.includes("status=live")).length).toBeGreaterThanOrEqual(2);
   });
 
-  it("points to unconfirmed live matches below on /live when fresh live count is zero", async () => {
+  it("shows empty live state on /live without displaying stale matches as live", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       mockJson(listResponse([staleLiveMatch])),
     );
@@ -400,11 +408,10 @@ describe("Bug 1 & Bug 2 regression: scorecard honesty and Live filter consistenc
 
     await waitFor(() => {
       expect(
-        screen.getByText(/see unconfirmed live matches below/i),
+        screen.getByText(/No fresh, verified live matches are currently active for this filter\./i),
       ).toBeTruthy();
     });
-    expect(
-      screen.getByText(/Unconfirmed Live — Updates Delayed \/ Stale \(1\)/i),
-    ).toBeTruthy();
+    expect(screen.queryByText(/Unconfirmed Live/i)).toBeNull();
+    expect(screen.queryByText("STALE")).toBeNull();
   });
 });

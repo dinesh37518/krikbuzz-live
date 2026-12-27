@@ -86,33 +86,37 @@ def test_public_listings_search_and_historical_access_follow_active_provider() -
     cfg = Settings(_env_file=None, cricket_data_provider="sportscore")
     svc = _build_mixed_service("sportscore")
 
-    # 1. Unfiltered Explore / All Matches excludes all 4 legacy live CricketData rows and overdue/stale upcoming rows.
+    # 1. Unfiltered Explore / All Matches excludes all 4 legacy live CricketData rows, overdue/stale
+    # upcoming rows, AND active-provider stale/unknown live rows (never shown as current live).
     rows, total, _ = svc.query_matches(page=1, page_size=200, settings=cfg, now=NOW)
     ids = {r.id for r in rows}
-    assert total == 5
-    for legacy_id in (
+    assert total == 3
+    for excluded_id in (
         "cricketdata:5866ff23-f3f8-4523-bd8e-c1655638f039",
         "cricketdata:0205fa44-d38c-419f-bc43-4405ad252a0e",
         "cricketdata:1c9d4e97-c5b7-484b-9b40-6568eed0e6b1",
         "cricketdata:352aca66-4123-4ece-a34b-3bfaeb89170e",
         "cricketdata:cd-upcoming-overdue",
         "cricketdata:cd-upcoming-stale",
+        "sportscore:ss-genuinely-stale",
+        "sportscore:ss-unknown-fresh",
     ):
-        assert legacy_id not in ids
+        assert excluded_id not in ids
 
-    # 2. Active SportScore records remain visible with honest FRESH / STALE / UNKNOWN freshness.
+    # 2. Active fresh SportScore live record remains visible with honest FRESH freshness.
     by_id = {r.id: r for r in rows}
     assert by_id["sportscore:pondicherry-vs-assam"].freshness_status == "FRESH"
-    assert by_id["sportscore:ss-genuinely-stale"].freshness_status == "STALE"
-    assert by_id["sportscore:ss-genuinely-stale"].is_stale is True
-    assert by_id["sportscore:ss-unknown-fresh"].freshness_status == "UNKNOWN"
-    assert by_id["sportscore:ss-unknown-fresh"].is_stale is False
 
     # 3. Completed historical and future scheduled fixtures stay visible.
     assert "cricketdata:cd-completed" in ids
     assert "cricketdata:cd-upcoming-future" in ids
 
-    # 4. include_stale_live=True only exposes active-provider stale live matches, never retired CricketData live rows.
+    # 4. Normal status="live" returns strictly fresh verified active-provider matches.
+    live_fresh, _, _ = svc.query_matches(status="live", settings=cfg, now=NOW)
+    assert {r.id for r in live_fresh} == {"sportscore:pondicherry-vs-assam"}
+
+    # 5. Explicit opt-in include_stale_live=True exposes active-provider stale/unknown live rows,
+    # never retired CricketData live rows.
     live_incl, _, _ = svc.query_matches(status="live", include_stale_live=True, settings=cfg, now=NOW)
     assert {r.id for r in live_incl} == {
         "sportscore:pondicherry-vs-assam",
@@ -120,22 +124,28 @@ def test_public_listings_search_and_historical_access_follow_active_provider() -
         "sportscore:ss-unknown-fresh",
     }
 
-    # 5. Platform search does not leak inactive-provider live records.
+    # 6. Platform search does not leak inactive-provider or stale active-provider live records.
     sr = global_platform_search(svc, q="Auckland", settings=cfg)
     assert sr["matches_total"] == 0
+    sr_stale = global_platform_search(svc, q="Stale Home", settings=cfg)
+    assert sr_stale["matches_total"] == 0
 
-    # 6. Historical CricketData rollback records stay preserved & directly accessible via get_match().
+    # 7. Historical CricketData and stale active-provider records stay preserved & directly accessible via get_match().
     assert svc.get_match("cricketdata:5866ff23-f3f8-4523-bd8e-c1655638f039", settings=cfg) is not None
     assert svc.get_match("cricketdata:352aca66-4123-4ece-a34b-3bfaeb89170e", settings=cfg) is not None
+    assert svc.get_match("sportscore:ss-genuinely-stale", settings=cfg) is not None
+    assert svc.get_match("sportscore:ss-unknown-fresh", settings=cfg) is not None
 
-    # 7. Active provider switch automatically reverses visibility with zero hardcoded IDs/names.
+    # 8. Active provider switch automatically reverses visibility with zero hardcoded IDs/names.
     cd_cfg = Settings(_env_file=None, cricket_data_provider="cricketdata")
     cd_svc = _build_mixed_service("cricketdata")
     cd_rows, _, _ = cd_svc.query_matches(page=1, page_size=200, settings=cd_cfg, now=NOW)
     cd_ids = {r.id for r in cd_rows}
-    assert "cricketdata:5866ff23-f3f8-4523-bd8e-c1655638f039" in cd_ids
     assert "sportscore:pondicherry-vs-assam" not in cd_ids
     assert "sportscore:ss-genuinely-stale" not in cd_ids
+    cd_opt_in, _, _ = cd_svc.query_matches(status="live", include_stale_live=True, settings=cd_cfg, now=NOW)
+    assert "cricketdata:5866ff23-f3f8-4523-bd8e-c1655638f039" in {r.id for r in cd_opt_in}
+    assert "sportscore:pondicherry-vs-assam" not in {r.id for r in cd_opt_in}
 
 
 def test_ask_ai_schedule_excludes_inactive_db_live_records_and_distinguishes_empty() -> None:

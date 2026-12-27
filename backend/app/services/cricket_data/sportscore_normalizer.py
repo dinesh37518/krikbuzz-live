@@ -183,31 +183,51 @@ def _infer_format(
     return "OTHER"
 
 
+_PLACEHOLDER_SCORE_TEXTS = frozenset({"", "-", "—", "–", "n/a", "na", "tbd"})
+
+
+def _has_real_score_text(raw_score_text: Any) -> bool:
+    if not isinstance(raw_score_text, str):
+        return False
+    cleaned = raw_score_text.strip().lower()
+    return cleaned not in _PLACEHOLDER_SCORE_TEXTS and any(ch.isdigit() for ch in cleaned)
+
+
 def _parse_side_innings(
     team_name: str,
     raw_innings: Any,
     *,
     skip_unstarted_zero: bool,
+    score_text: Any = None,
+    generic_in_progress_both_zero: bool = False,
 ) -> list[ExternalInningsScore]:
     out: list[ExternalInningsScore] = []
     if not isinstance(raw_innings, list):
         return out
+    has_explicit_score_text = _has_real_score_text(score_text)
     for idx, entry in enumerate(raw_innings[:4], start=1):
         if not isinstance(entry, dict):
             continue
         runs = safe_int(entry.get("runs"))
         wickets = safe_int(entry.get("wickets"))
         overs = _normalize_overs_string(entry.get("overs"))
-        if (
-            skip_unstarted_zero
-            and len(raw_innings) == 1
-            and (runs is None or runs == 0)
+        balls = parse_sportscore_overs_to_balls(overs) if overs is not None else None
+        is_all_zero_or_none = (
+            (runs is None or runs == 0)
             and (wickets is None or wickets == 0)
-            and (overs is None or parse_sportscore_overs_to_balls(overs) == 0)
-        ):
-            continue
+            and (balls is None or balls == 0)
+        )
         if runs is None and wickets is None and overs is None:
             continue
+        if len(raw_innings) == 1 and is_all_zero_or_none:
+            # Skip unstarted 0/0 (0) placeholders; preserve genuine started 0/0 innings
+            # when balls > 0, wickets > 0, or provider score text explicitly reports a score.
+            if skip_unstarted_zero:
+                continue
+            if not has_explicit_score_text:
+                continue
+            if generic_in_progress_both_zero:
+                continue
         label = f"{team_name} Inning {idx}" + (" (Super Over)" if entry.get("super_over") is True else "")
         out.append(ExternalInningsScore(inning=label, runs=runs, wickets=wickets, overs=overs))
     return out
@@ -255,17 +275,49 @@ def normalize_sportscore_match(
     raw_status_str = clean_text(raw.get("status"), max_len=40)
     scheduled_at, scheduled_has_time = parse_utc_datetime_with_precision(raw.get("time"))
 
-    st_lower = (status_text or "").lower()
+    st_lower = (status_text or "").strip().lower()
     skip_away_zero = "1st innings (home)" in st_lower
     skip_home_zero = "1st innings (away)" in st_lower
+    raw_home_inns = raw.get("home_innings")
+    raw_away_inns = raw.get("away_innings")
+    home_score_text = raw.get("home_score_text") if raw.get("home_score_text") is not None else raw.get("home_score")
+    away_score_text = raw.get("away_score_text") if raw.get("away_score_text") is not None else raw.get("away_score")
+
+    def _is_single_zero_entry(inns: Any) -> bool:
+        if not isinstance(inns, list) or len(inns) != 1 or not isinstance(inns[0], dict):
+            return False
+        e = inns[0]
+        r = safe_int(e.get("runs"))
+        w = safe_int(e.get("wickets"))
+        o = _normalize_overs_string(e.get("overs"))
+        b = parse_sportscore_overs_to_balls(o) if o is not None else None
+        return (r is None or r == 0) and (w is None or w == 0) and (b is None or b == 0)
+
+    generic_both_zero = (
+        st_lower in {"", "in progress", "live"}
+        and _is_single_zero_entry(raw_home_inns)
+        and _is_single_zero_entry(raw_away_inns)
+    )
 
     home_scores = (
-        _parse_side_innings(home_team.name, raw.get("home_innings"), skip_unstarted_zero=skip_home_zero)
+        _parse_side_innings(
+            home_team.name,
+            raw_home_inns,
+            skip_unstarted_zero=skip_home_zero,
+            score_text=home_score_text,
+            generic_in_progress_both_zero=generic_both_zero,
+        )
         if not home_team.is_placeholder
         else []
     )
     away_scores = (
-        _parse_side_innings(away_team.name, raw.get("away_innings"), skip_unstarted_zero=skip_away_zero)
+        _parse_side_innings(
+            away_team.name,
+            raw_away_inns,
+            skip_unstarted_zero=skip_away_zero,
+            score_text=away_score_text,
+            generic_in_progress_both_zero=generic_both_zero,
+        )
         if not away_team.is_placeholder
         else []
     )

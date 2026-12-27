@@ -292,14 +292,17 @@ def test_platform_ai_ask_endpoint_skips_gemini_for_schedule_query() -> None:
     )
     user = User(id=uuid4(), name="Fan", email="fan@example.com", password_hash="x", role="fan", is_active=True)
     token = create_access_token(user.id, "fan", settings=cfg)
+    live_now = datetime.now(timezone.utc)
     live_m = _ext_match(
         "tripura-vs-bengal",
         "Tripura",
         "Bengal",
         status="live",
-        scheduled_at=datetime.now(timezone.utc),
+        scheduled_at=live_now,
         scores=(ExternalInningsScore("Tripura Inning 1", 120, 3, "25.2"),),
     )
+    from dataclasses import replace as _replace
+    live_m = _replace(live_m, last_provider_fetch_at=live_now, last_successful_sync_at=live_now)
     svc = _sync_svc([live_m])
     fake_gemini = MagicMock(spec=GeminiClient)
     fake_gemini.generate_text = AsyncMock()

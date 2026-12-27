@@ -38,6 +38,7 @@ import {
 import {
   computeCurrentRunRate,
   formatProviderAgeLabel,
+  hasValidScoreData,
   isInningsCompleted,
   mergeMatchSnapshot,
 } from "../utils/liveMatchMerge";
@@ -548,6 +549,7 @@ export function RealMatchCentrePage() {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
   const isLiveNow = isVerifiedLive(match);
+  const hasScoreData = hasValidScoreData(match);
   const isFreshLive = isLiveNow && match.freshness_status === "FRESH" && !match.is_stale;
   const updatedLabel = formatAgeLabel(match.data_age_seconds);
   const backendFetchedTime = formatMatchTimeIst(match.last_provider_fetch_at);
@@ -718,18 +720,26 @@ export function RealMatchCentrePage() {
         </Link>
         <div className="flex flex-wrap items-center gap-2">
           {isFreshLive && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-[11px] font-semibold uppercase text-emerald-300">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
-              LIVE
+            <span
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold uppercase ${
+                hasScoreData
+                  ? "border border-emerald-400/35 bg-emerald-500/15 text-emerald-300"
+                  : "border border-dashed border-kb-blue-soft/40 bg-kb-surface/80 text-kb-blue-soft"
+              }`}
+            >
+              {hasScoreData && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
+              )}
+              {hasScoreData ? "LIVE" : "LIVE · NO SCORE"}
             </span>
           )}
           {(updatedLabel || backendFetchedTime || providerAgeLabel || match.match_status === "live") && (
             <span
               title={
                 updatedLabel || backendFetchedTime
-                  ? `Backend fetch ${backendFetchedTime ?? updatedLabel}${
+                  ? `${hasScoreData ? "Backend fetch" : "Feed checked"} ${backendFetchedTime ?? updatedLabel}${
                       updatedLabel && backendFetchedTime ? ` (fetch age ${updatedLabel})` : ""
-                    } — does not prove a new score${
+                    }${hasScoreData ? " — does not prove a new score" : " — provider did not supply score data"}${
                       providerAgeLabel
                         ? `; provider reported update ${providerAgeLabel}`
                         : "; provider update timestamp unavailable"
@@ -743,10 +753,11 @@ export function RealMatchCentrePage() {
               <Clock className="h-3 w-3 shrink-0 text-kb-blue-soft" aria-hidden="true" />
               <span className="min-w-0 break-words">
                 {updatedLabel
-                  ? `Fetched ${updatedLabel}`
+                  ? `${hasScoreData ? "Fetched" : "Feed checked"} ${updatedLabel}`
                   : backendFetchedTime
-                    ? `Fetched ${backendFetchedTime}`
+                    ? `${hasScoreData ? "Fetched" : "Feed checked"} ${backendFetchedTime}`
                     : "Fetch time unavailable"}
+                {match.match_status === "live" && !hasScoreData ? " · Score data pending" : null}
                 {providerAgeLabel ? ` · Provider ${providerAgeLabel}` : null}
               </span>
             </span>
@@ -909,7 +920,7 @@ export function RealMatchCentrePage() {
           </div>
 
           <div className="space-y-1.5 text-left tabular-nums md:text-right">
-            {match.scores.length > 0 ? (
+            {hasScoreData ? (
               match.scores.map((s, idx) => {
                 const resolved = resolveInningDisplay(s.inning);
                 const isLiveMatch = match.match_status === "live";
@@ -933,6 +944,18 @@ export function RealMatchCentrePage() {
                   </div>
                 );
               })
+            ) : match.match_status === "live" ? (
+              <div className="space-y-1 rounded-2xl border border-kb-blue-soft/25 bg-kb-surface/65 px-4 py-3 text-left md:text-right">
+                <p className="text-xs font-bold uppercase tracking-wide text-kb-blue-soft">
+                  LIVE · SCORE NOT AVAILABLE
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Provider reports this match in progress, but has not supplied score or innings data yet.
+                </p>
+                {scheduledDisplay && (
+                  <p className="text-[11px] text-slate-500">Scheduled: {scheduledDisplay}</p>
+                )}
+              </div>
             ) : scheduledDisplay ? (
               <p className="text-xs text-slate-400">Scheduled: {scheduledDisplay}</p>
             ) : (

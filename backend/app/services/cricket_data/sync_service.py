@@ -129,6 +129,13 @@ _SCORECARD_CATEGORY_PRIORITY = {
 _AUTO_SCORECARD_LIVE_EMPTY_TTL_SECONDS = 1800
 _SPORTSCORE_SCORECARD_LIVE_EMPTY_TTL_SECONDS = 300
 _AUTO_SCORECARD_TERMINAL_EMPTY_TTL_SECONDS = 86400
+_DROPPED_LIVE_RECONCILE_MIN_ABSENCE_SECONDS = 180.0
+_DROPPED_LIVE_RECONCILE_GLOBAL_SPACING_SECONDS = 15.0
+_DROPPED_LIVE_RECONCILE_RETRY_SECONDS = 600.0
+_DROPPED_LIVE_RECONCILE_TRANSIENT_RETRY_SECONDS = 60.0
+_DROPPED_LIVE_RECONCILE_NOT_FOUND_TTL_SECONDS = 3600
+_DROPPED_LIVE_RECONCILE_GLOBAL_CACHE_KEY = "dropped-live-reconcile-global:"
+_DROPPED_LIVE_RECONCILE_RETRY_CACHE_PREFIX = "dropped-live-reconcile:"
 _AUTO_SCORECARD_RETRY_CACHE_PREFIX = "scorecard-auto-retry:"
 _AUTO_SCORECARD_CACHE_MAX_ENTRIES = 256
 _DB_RECOVERY_BASE_DELAY_SECONDS = 30.0
@@ -307,32 +314,44 @@ def is_publicly_visible_provider_match(
     *,
     active_provider: str,
     now: datetime | None = None,
+    include_stale_live: bool = False,
 ) -> bool:
     """Permanent provider-aware public listing visibility gate.
 
     Never hardcodes provider names or match IDs:
-    - Active-provider records are always visible (including genuinely STALE/DELAYED/UNKNOWN rows).
     - Inactive-provider 'live' and 'unknown' records are excluded from normal public listings so
       retired providers never pollute Live/Explore/All/Home/Search/Schedule with frozen matches.
     - Inactive-provider 'upcoming'/'postponed' fixtures remain visible only while non-stale and
       not overdue (>1h past scheduled_at), preserving scheduled fixtures when the newly active
       provider has not yet synced fixtures.
+    - Active-provider 'live' records appear in normal public listings only when freshly verified
+      (`is_eligible_live_match`); stale/delayed/unknown-freshness live rows stay preserved in
+      storage and directly accessible via get_match(match_id) (or explicit include_stale_live=True).
     - Terminal historical records ('completed', 'abandoned') remain visible unless deduplicated.
-    - Direct historical lookup via get_match(match_id) and storage remain completely untouched.
     """
-    if match.provider == active_provider:
-        return True
-    if match.match_status in {"live", "unknown"}:
-        return False
-    if match.match_status in {"upcoming", "postponed"}:
-        if match.is_stale:
+    if match.provider != active_provider:
+        if match.match_status in {"live", "unknown"}:
             return False
-        sched = _ensure_utc_datetime(match.scheduled_at)
-        ref_now = _ensure_utc_datetime(now) or datetime.now(timezone.utc)
-        if sched is not None and sched < ref_now - timedelta(hours=1):
-            return False
+        if match.match_status in {"upcoming", "postponed"}:
+            if match.is_stale:
+                return False
+            sched = _ensure_utc_datetime(match.scheduled_at)
+            ref_now = _ensure_utc_datetime(now) or datetime.now(timezone.utc)
+            if sched is not None and sched < ref_now - timedelta(hours=1):
+                return False
+            return True
         return True
+    if match.match_status == "live" and not include_stale_live:
+        return is_eligible_live_match(match)
     return True
+
+
+def _has_real_score_play(match: ExternalMatch) -> bool:
+    """True when at least one innings entry records actual play (runs, wickets, or legal balls > 0)."""
+    return any(
+        (sc.runs or 0) > 0 or (sc.wickets or 0) > 0 or overs_to_balls(sc.overs) > 0
+        for sc in match.scores
+    )
 
 
 def _has_active_second_innings_play(match: ExternalMatch) -> bool:
@@ -590,7 +609,8 @@ def is_regressive_live_snapshot(existing: ExternalMatch, incoming: ExternalMatch
     if not existing.scores:
         return False
     if not incoming.scores:
-        return True
+        # Allow empty fresh live payloads to refresh fetch timestamps when existing only holds unstarted 0/0 (0) placeholders.
+        return _has_real_score_play(existing)
     # Prefer strictly newer provider timestamp when both sides supply one.
     if existing.provider_updated_at and incoming.provider_updated_at:
         return incoming.provider_updated_at < existing.provider_updated_at
@@ -668,6 +688,8 @@ class CricketDataSyncService:
         self._scorecards_in_flight: set[str] = set()
         self._auto_scorecard_next_attempt_monotonic: dict[str, float] = {}
         self._auto_scorecard_global_next_monotonic: float = 0.0
+        self._dropped_live_reconcile_next_attempt_monotonic: dict[str, float] = {}
+        self._dropped_live_reconcile_global_next_monotonic: float = 0.0
         self._active_quota_key_scope: str | None = None
         self._local_db_quota_trusted: bool = True
         self._reserved_scorecard_hits: int = 0
@@ -1849,6 +1871,239 @@ class CricketDataSyncService:
                     {"retry": True},
                     ttl_seconds=int(live_refresh_seconds),
                 )
+
+    def _select_dropped_live_reconcile_candidate(
+        self,
+        now_mono: float,
+        *,
+        cfg: Settings,
+        now_utc: datetime | None = None,
+    ) -> ExternalMatch | None:
+        """Select the oldest active-provider 'live' match absent from recent successful live syncs.
+
+        Only runs for non-metered providers (e.g. SportScore) after a fresh live sync so matches
+        dropped from `/live/` (commonly because they finished) are checked honestly via the
+        provider match detail endpoint without burning CricketData's metered daily quota.
+        """
+        if self._is_telemetry_quota_provider():
+            return None
+        latest_live = _ensure_utc_datetime(self._last_live_sync_at)
+        if latest_live is None:
+            return None
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        max_sync_age = max(float(cfg.cricket_live_delayed_seconds), 360.0)
+        if (ref_utc - latest_live).total_seconds() > max_sync_age:
+            # Wait for a fresh /live/ batch before checking individual dropped matches.
+            return None
+
+        provider_prefix = f"{self._provider.provider_name}:"
+        with self._cache_lock:
+            candidates = list(self._matches_by_id.values())
+            quarantined = set(self._quarantined_by_id)
+
+        eligible: list[ExternalMatch] = []
+        for m in candidates:
+            if (
+                m.id == "demo"
+                or not m.id.startswith(provider_prefix)
+                or m.id in quarantined
+                or m.id in self._scorecards_in_flight
+                or m.match_status != "live"
+            ):
+                continue
+            if now_mono < self._dropped_live_reconcile_next_attempt_monotonic.get(m.id, 0.0):
+                continue
+            match_fetch = _ensure_utc_datetime(m.last_provider_fetch_at)
+            if (
+                match_fetch is not None
+                and (latest_live - match_fetch).total_seconds()
+                < _DROPPED_LIVE_RECONCILE_MIN_ABSENCE_SECONDS
+            ):
+                continue
+            eligible.append(m)
+
+        if not eligible:
+            return None
+        return min(
+            eligible,
+            key=lambda item: (
+                (_ensure_utc_datetime(item.last_provider_fetch_at) or datetime.min.replace(tzinfo=timezone.utc)).timestamp(),
+                item.id,
+            ),
+        )
+
+    def _has_dropped_live_reconcile_candidates(
+        self,
+        *,
+        cfg: Settings,
+        now_utc: datetime | None = None,
+    ) -> bool:
+        return (
+            self._select_dropped_live_reconcile_candidate(
+                time.monotonic(),
+                cfg=cfg,
+                now_utc=now_utc,
+            )
+            is not None
+        )
+
+    async def _maybe_reconcile_dropped_live_matches(
+        self,
+        cfg: Settings,
+        *,
+        active_lease: LeaderLease,
+        leader_lost: asyncio.Event,
+    ) -> bool:
+        """Reconcile at most one dropped active-provider live match via provider detail endpoint.
+
+        Never fabricates completion: match status updates strictly from the provider's response,
+        respecting leader fencing, cooldowns, Retry-After, and 404 negative caching.
+        """
+        if (
+            self._is_telemetry_quota_provider()
+            or not cfg.cricket_sync_enabled
+            or not self._is_configured(cfg)
+            or self._cache.is_in_cooldown()
+            or self._sync_lock.locked()
+            or leader_lost.is_set()
+            or self._coordinator.lease != active_lease
+        ):
+            return False
+
+        fetch_detail = getattr(self._provider, "fetch_match_scorecard", None)
+        if not callable(fetch_detail):
+            return False
+
+        now_mono = time.monotonic()
+        if now_mono < self._dropped_live_reconcile_global_next_monotonic:
+            return False
+
+        global_cache_key = f"{_DROPPED_LIVE_RECONCILE_GLOBAL_CACHE_KEY}{self._provider.provider_name}"
+        if await self._cache.get_json(global_cache_key) is not None:
+            self._dropped_live_reconcile_global_next_monotonic = (
+                now_mono + _DROPPED_LIVE_RECONCILE_GLOBAL_SPACING_SECONDS
+            )
+            return False
+
+        candidate = self._select_dropped_live_reconcile_candidate(now_mono, cfg=cfg)
+        if candidate is None:
+            return False
+
+        retry_cache_key = (
+            f"{_DROPPED_LIVE_RECONCILE_RETRY_CACHE_PREFIX}"
+            f"{self._provider.provider_name}:{candidate.provider_match_id}"
+        )
+        if await self._cache.get_json(retry_cache_key) is not None:
+            self._dropped_live_reconcile_next_attempt_monotonic[candidate.id] = (
+                now_mono + _DROPPED_LIVE_RECONCILE_RETRY_SECONDS
+            )
+            return False
+
+        if len(self._dropped_live_reconcile_next_attempt_monotonic) >= _AUTO_SCORECARD_CACHE_MAX_ENTRIES:
+            oldest_key = min(
+                self._dropped_live_reconcile_next_attempt_monotonic,
+                key=lambda k: self._dropped_live_reconcile_next_attempt_monotonic[k],
+            )
+            self._dropped_live_reconcile_next_attempt_monotonic.pop(oldest_key, None)
+
+        self._dropped_live_reconcile_global_next_monotonic = (
+            now_mono + _DROPPED_LIVE_RECONCILE_GLOBAL_SPACING_SECONDS
+        )
+        await self._cache.set_json(
+            global_cache_key,
+            {"active": True},
+            ttl_seconds=int(_DROPPED_LIVE_RECONCILE_GLOBAL_SPACING_SECONDS),
+        )
+        self._dropped_live_reconcile_next_attempt_monotonic[candidate.id] = (
+            now_mono + _DROPPED_LIVE_RECONCILE_RETRY_SECONDS
+        )
+        await self._cache.set_json(
+            retry_cache_key,
+            {"retry": True},
+            ttl_seconds=int(_DROPPED_LIVE_RECONCILE_RETRY_SECONDS),
+        )
+
+        self._scorecards_in_flight.add(candidate.id)
+        try:
+            bound_method, bound_args, bound_kwargs = self._bind_provider_call(
+                fetch_detail,
+                candidate.provider_match_id,
+                settings=cfg,
+            )
+            if self._scorecard_supports_single_attempt():
+                bound_kwargs["single_attempt"] = True
+            res = await bound_method(*bound_args, **bound_kwargs)
+        except CricketDataNotFoundError:
+            self._dropped_live_reconcile_next_attempt_monotonic[candidate.id] = (
+                time.monotonic() + float(_DROPPED_LIVE_RECONCILE_NOT_FOUND_TTL_SECONDS)
+            )
+            await self._cache.set_json(
+                retry_cache_key,
+                {"not_found": True},
+                ttl_seconds=_DROPPED_LIVE_RECONCILE_NOT_FOUND_TTL_SECONDS,
+            )
+            logger.info(
+                "Dropped live match '%s' returned 404 on detail reconciliation; preserving record and backing off %ds.",
+                candidate.id,
+                _DROPPED_LIVE_RECONCILE_NOT_FOUND_TTL_SECONDS,
+            )
+            return False
+        except CricketDataError as exc:
+            self._handle_provider_error(exc)
+            if isinstance(exc, CricketDataRateLimitError):
+                await self._coordinator.set_cooldown(
+                    exc.retry_after_seconds or 3600.0,
+                    reason=exc.category,
+                )
+            elif isinstance(exc, CricketDataAuthError):
+                await self._coordinator.set_cooldown(1800.0, reason=exc.category)
+            else:
+                self._dropped_live_reconcile_next_attempt_monotonic[candidate.id] = (
+                    time.monotonic() + _DROPPED_LIVE_RECONCILE_TRANSIENT_RETRY_SECONDS
+                )
+                await self._cache.set_json(
+                    retry_cache_key,
+                    {"retry": True},
+                    ttl_seconds=int(_DROPPED_LIVE_RECONCILE_TRANSIENT_RETRY_SECONDS),
+                )
+            return False
+        finally:
+            self._scorecards_in_flight.discard(candidate.id)
+
+        if leader_lost.is_set() or self._coordinator.lease != active_lease:
+            return False
+        if res is None or res.match is None or res.match.id != candidate.id:
+            return False
+
+        prev_by_id = {res.match.id: self._matches_by_id.get(res.match.id)}
+        self._upsert_matches([res.match])
+        if res.match.match_status in {"completed", "abandoned", "postponed"}:
+            logger.info(
+                "Reconciled dropped live match '%s' -> '%s' from provider detail.",
+                candidate.id,
+                res.match.match_status,
+            )
+        persist_res = await self._run_persist_task_shielded(
+            self._persist_sync_snapshot_sync,
+            cfg,
+            fencing_token=active_lease.fencing_token,
+            task_name="persist-dropped-live-reconcile",
+            busy_result=SyncServicePersistResult(status="db_error", matches_written=0),
+        )
+        self._record_persist_outcome(
+            persist_res.status,
+            operation="dropped_live_reconcile",
+            fencing_token=active_lease.fencing_token,
+        )
+        if persist_res.committed and not leader_lost.is_set() and self._coordinator.lease == active_lease:
+            await self._publish_external_updates_after_commit(
+                [res.match],
+                prev_by_id,
+                cfg,
+                expected_lease=active_lease,
+                leader_lost=leader_lost,
+            )
+        return True
 
     def _record_external_updates_sync(
         self,
@@ -3869,6 +4124,7 @@ class CricketDataSyncService:
                 fresh,
                 active_provider=active_provider,
                 now=ref_now,
+                include_stale_live=include_stale_live,
             ):
                 continue
             all_items.append(fresh)
@@ -5222,6 +5478,17 @@ class CricketDataSyncService:
                         await asyncio.to_thread(self._maybe_recover_database_persistence_sync, cfg)
 
                 if not await self._coordinator.ensure_connected():
+                    if not self._coordination_unavailable:
+                        self._error_category = "coordination_unavailable"
+                        self._recent_errors.append(
+                            {
+                                "at": datetime.now(timezone.utc).isoformat(),
+                                "category": "coordination_unavailable",
+                                "message": "Distributed coordination (Redis) unavailable; pausing outbound sync until reconnect.",
+                            }
+                        )
+                        if len(self._recent_errors) > 20:
+                            self._recent_errors = self._recent_errors[-20:]
                     self._coordination_unavailable = True
                     self._coordinator.clear_local_lease()
                     schedule_initialized = False
@@ -5232,6 +5499,8 @@ class CricketDataSyncService:
                     self._next_live_refresh_at = None
                     self._current_refresh_interval_seconds = None
                 else:
+                    if self._coordination_unavailable and self._error_category == "coordination_unavailable":
+                        self._error_category = None
                     self._coordination_unavailable = False
                     lease_status, active_lease = await self._coordinator.acquire_or_renew_leader()
                     if lease_status == "unavailable" or (lease_status in {"acquired", "renewed"} and active_lease is None):
@@ -5463,19 +5732,38 @@ class CricketDataSyncService:
                                 if not live_due_soon:
                                     async with self._leader_renewal_guard(
                                         active_lease,
-                                        operation="auto_scorecard",
-                                    ) as sc_lost:
-                                        await self._maybe_auto_fetch_scorecards(
+                                        operation="dropped_live_reconcile",
+                                    ) as rec_lost:
+                                        reconciled = await self._maybe_reconcile_dropped_live_matches(
                                             cfg,
                                             active_lease=active_lease,
-                                            leader_lost=sc_lost,
+                                            leader_lost=rec_lost,
                                         )
                                     if not self._coordinator.is_leader:
                                         schedule_initialized = False
                                         next_live = None
                                         next_fixture = None
+                                    elif not reconciled:
+                                        live_due_soon = (
+                                            next_live is not None
+                                            and (next_live - asyncio.get_running_loop().time()) <= 2.0
+                                        )
+                                        if not live_due_soon:
+                                            async with self._leader_renewal_guard(
+                                                active_lease,
+                                                operation="auto_scorecard",
+                                            ) as sc_lost:
+                                                await self._maybe_auto_fetch_scorecards(
+                                                    cfg,
+                                                    active_lease=active_lease,
+                                                    leader_lost=sc_lost,
+                                                )
+                                            if not self._coordinator.is_leader:
+                                                schedule_initialized = False
+                                                next_live = None
+                                                next_fixture = None
 
-                # Wake promptly for upcoming live/fixture (and SportScore scorecard) deadlines while renewing leader <=30s.
+                # Wake promptly for upcoming live/fixture (and SportScore scorecard/dropped-live) deadlines while renewing leader <=30s.
                 sleep_timeout = float(LEADER_RENEW_INTERVAL_SECONDS)
                 if self._coordinator.is_leader and schedule_initialized:
                     loop_now = asyncio.get_running_loop().time()
@@ -5484,10 +5772,13 @@ class CricketDataSyncService:
                         not self._is_telemetry_quota_provider()
                         and cfg.cricket_sync_enabled
                         and not self._cache.is_in_cooldown()
-                        and self.has_active_live_matches()
                     ):
-                        sc_wait = max(0.0, self._auto_scorecard_global_next_monotonic - time.monotonic())
-                        deadlines.append(loop_now + sc_wait)
+                        if self.has_active_live_matches():
+                            sc_wait = max(0.0, self._auto_scorecard_global_next_monotonic - time.monotonic())
+                            deadlines.append(loop_now + sc_wait)
+                        if self._has_dropped_live_reconcile_candidates(cfg=cfg):
+                            rec_wait = max(0.0, self._dropped_live_reconcile_global_next_monotonic - time.monotonic())
+                            deadlines.append(loop_now + rec_wait)
                     if deadlines:
                         sleep_timeout = min(sleep_timeout, max(0.5, min(deadlines) - loop_now))
 

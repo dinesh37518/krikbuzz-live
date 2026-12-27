@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { BrandLogo } from "../components/BrandLogo";
 import { PlayerAvatar, TeamIdentityBadge, TournamentBadge } from "../components/CricketEntityMedia";
-import { GlobalMatchCard, isOverdueLive, isVerifiedLive } from "../components/GlobalMatchCard";
+import { GlobalMatchCard, isVerifiedLive } from "../components/GlobalMatchCard";
 import { ProviderAttribution } from "../components/ProviderAttribution";
 import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import { useRecoveryPoll } from "../hooks/useRecoveryPoll";
@@ -182,11 +182,12 @@ export function HomePage() {
   }, [refreshSearch]);
 
   const hasLiveMatches = debouncedQuery
-    ? (searchData?.matches.some((m) => isVerifiedLive(m) || isOverdueLive(m)) ?? false)
+    ? (searchData?.matches.some((m) => isVerifiedLive(m)) ?? false)
     : selectedFormat !== "all"
-      ? (globalData?.matches.some((m) => isVerifiedLive(m) || isOverdueLive(m)) ?? false)
+      ? (globalData?.matches.some((m) => isVerifiedLive(m)) ?? false)
       : (globalData?.provider_status.live_match_count ?? 0) > 0 ||
-        (globalData?.matches.some((m) => isVerifiedLive(m) || isOverdueLive(m)) ?? false);
+        (globalData?.provider_status.stale_match_count ?? 0) > 0 ||
+        (globalData?.matches.some((m) => isVerifiedLive(m)) ?? false);
 
   const handleAutoRefresh = useCallback(async () => {
     await Promise.all([
@@ -209,7 +210,6 @@ export function HomePage() {
 
   const allMatches = globalData?.matches ?? [];
   const liveGlobal = allMatches.filter((m) => isVerifiedLive(m));
-  const overdueLiveGlobal = allMatches.filter((m) => isOverdueLive(m));
   const upcomingGlobal = allMatches
     .filter((m) => m.match_status === "upcoming" || m.match_status === "postponed")
     .slice()
@@ -593,30 +593,6 @@ export function HomePage() {
                   </div>
                   <div className="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-3">
                     {liveGlobal.slice(0, 6).map((m) => (
-                      <GlobalMatchCard key={m.id} match={m} />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Separate section for previously-live matches awaiting fresh confirmation (never moved to Completed) */}
-              {overdueLiveGlobal.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold uppercase tracking-wider text-amber-200">
-                        Unconfirmed Live — Updates Delayed / Stale ({overdueLiveGlobal.length})
-                      </h3>
-                      <p className="mt-0.5 text-[11px] text-amber-200/80">
-                        Last known match status: LIVE · Completion not confirmed. Awaiting fresh provider sync.
-                      </p>
-                    </div>
-                    <Link to="/live" className="text-xs text-kb-blue-soft hover:text-white">
-                      Open Live Scores &rarr;
-                    </Link>
-                  </div>
-                  <div className="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-3">
-                    {overdueLiveGlobal.slice(0, 6).map((m) => (
                       <GlobalMatchCard key={m.id} match={m} />
                     ))}
                   </div>

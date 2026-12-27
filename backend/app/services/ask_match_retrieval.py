@@ -232,6 +232,7 @@ _SCHEDULE_QUERY_RE = re.compile(
     r"(?:matches?|games?|fixtures?)\s+(?:on|for|in)\b|"
     r"who(?:'s| is| are)\s+playing|"
     r"what(?:'s| are)\s+(?:the\s+)?(?:cricket\s+)?(?:matches?|games?|fixtures?)|"
+    r"what\s+(?:cricket\s+)?(?:matches?|games?|fixtures?)\s+are\b|"
     r"any\s+(?:cricket\s+)?(?:matches?|games?|fixtures?)|"
     r"which\s+(?:cricket\s+)?(?:matches?|games?|fixtures?)|"
     r"show\s+(?:me\s+)?(?:(?:today|tomorrow|yesterday)(?:'s|’s|s)?\s+|live\s+)?(?:cricket\s+)?(?:matches?|games?|fixtures?|schedule)|"
@@ -1291,7 +1292,7 @@ def _answer_schedule_query(
     db_scores = _compute_db_scores_map(db, db_matches)
 
     has_explicit_date = bool(parsed.exact_dates or parsed.month_days)
-    live_only = bool(not has_explicit_date and _SCHEDULE_LIVE_ONLY_RE.search(parsed.raw_question))
+    live_only = bool(_SCHEDULE_LIVE_ONLY_RE.search(parsed.raw_question))
     # Default generic schedule queries (e.g. "show cricket schedule") to today in IST.
     filter_today_default = not has_explicit_date and not parsed.series_hints and not parsed.teams and not live_only
     target_exact_dates = parsed.exact_dates or ((today_iso,) if filter_today_default else ())
@@ -1354,7 +1355,11 @@ def _answer_schedule_query(
     matched: list[dict[str, Any]] = []
     for meta in all_entries:
         sched_dt: datetime | None = meta.get("scheduled_at")
-        if live_only and meta["match_status"] != "live":
+        if live_only and (
+            meta["match_status"] != "live"
+            or meta.get("is_stale")
+            or meta.get("freshness_status") != "FRESH"
+        ):
             continue
 
         if target_exact_dates or target_month_days:

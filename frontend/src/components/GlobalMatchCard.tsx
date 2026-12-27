@@ -10,6 +10,8 @@ import {
 import {
   computeCurrentRunRate,
   formatProviderAgeLabel,
+  getScoreAvailabilityState,
+  hasValidScoreData,
   isInningsCompleted,
 } from "../utils/liveMatchMerge";
 import type { ExternalMatch, ExternalTeam } from "../types/api";
@@ -222,6 +224,13 @@ export function getTrustBadge(match: ExternalMatch): {
       };
     }
     if (isVerifiedLive(match)) {
+      if (!hasValidScoreData(match)) {
+        return {
+          label: "LIVE · NO SCORE",
+          classes: "border border-dashed border-kb-blue-soft/40 bg-kb-surface/80 text-kb-blue-soft",
+          pulse: false,
+        };
+      }
       return {
         label: "LIVE",
         classes: "border border-emerald-400/35 bg-emerald-500/15 text-emerald-300",
@@ -258,6 +267,8 @@ export function getTrustBadge(match: ExternalMatch): {
 export function GlobalMatchCard({ match }: { match: ExternalMatch }) {
   const trust = getTrustBadge(match);
   const isLive = isVerifiedLive(match);
+  const hasScoreData = hasValidScoreData(match);
+  const scoreState = getScoreAvailabilityState(match);
   const isDelayed = match.match_status === "live" && match.freshness_status === "DELAYED";
   const isStale = Boolean(match.is_stale || match.freshness_status === "STALE");
   const isTodayIst =
@@ -277,11 +288,9 @@ export function GlobalMatchCard({ match }: { match: ExternalMatch }) {
     : null;
   const homeLabel = match.home_team.is_placeholder ? "To be confirmed" : match.home_team.name;
   const awayLabel = match.away_team.is_placeholder ? "To be confirmed" : match.away_team.name;
-  const { homeScores, awayScores } = resolveTeamScores(
-    match.home_team,
-    match.away_team,
-    match.scores,
-  );
+  const { homeScores, awayScores } = hasScoreData
+    ? resolveTeamScores(match.home_team, match.away_team, match.scores)
+    : { homeScores: [], awayScores: [] };
 
   return (
     <Link
@@ -382,6 +391,16 @@ export function GlobalMatchCard({ match }: { match: ExternalMatch }) {
             <p className="text-xs text-slate-300">{match.status_text}</p>
           )
         ) : null}
+        {scoreState === "live_no_score" && (
+          <div className="space-y-0.5 rounded-lg border border-kb-blue-soft/25 bg-kb-surface/65 px-2.5 py-2 text-[10px] leading-snug text-slate-300">
+            <p className="font-semibold uppercase tracking-wide text-kb-blue-soft">
+              LIVE · SCORE NOT AVAILABLE
+            </p>
+            <p className="text-slate-400">
+              Provider reports this match in progress, but has not supplied score or innings data yet.
+            </p>
+          </div>
+        )}
         {(isDelayed || isStale) && match.match_status === "live" ? (
           <div className="space-y-0.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-[10px] leading-snug text-amber-100">
             <p className="font-semibold uppercase tracking-wide text-amber-200">
@@ -391,7 +410,9 @@ export function GlobalMatchCard({ match }: { match: ExternalMatch }) {
               Data status: {isStale ? "STALE" : "UPDATES DELAYED"} · Completion not confirmed
             </p>
             <p className="text-amber-100/80">
-              Last known score preserved — awaiting fresh provider update.
+              {hasScoreData
+                ? "Last known score preserved — awaiting fresh provider update."
+                : "No score data received before updates stopped — awaiting fresh provider update."}
             </p>
           </div>
         ) : (isDelayed || isStale) ? (
@@ -442,7 +463,7 @@ export function GlobalMatchCard({ match }: { match: ExternalMatch }) {
         </div>
         {match.match_status === "live" && (
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] leading-snug">
-            {isLive && match.freshness_status === "FRESH" && !isStale ? (
+            {isLive && match.freshness_status === "FRESH" && !isStale && hasScoreData ? (
               <>
                 <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
                 <span className="shrink-0 font-semibold text-emerald-300">LIVE</span>
@@ -467,12 +488,32 @@ export function GlobalMatchCard({ match }: { match: ExternalMatch }) {
                   }
                 >
                   {backendSyncedTime
-                    ? `· Fetched ${backendSyncedTime}${providerAgeLabel ? ` · Provider ${providerAgeLabel}` : " · Provider time n/a"}`
+                    ? `· Fetched ${backendSyncedTime}${providerAgeLabel ? ` · Provider ${providerAgeLabel}` : ""}`
                     : sourceUpdatedTime
-                      ? `· Source ${sourceUpdatedTime}${providerAgeLabel ? ` · Provider ${providerAgeLabel}` : " · Provider time n/a"}`
+                      ? `· Source ${sourceUpdatedTime}${providerAgeLabel ? ` · Provider ${providerAgeLabel}` : ""}`
                       : providerAgeLabel
                         ? `· Provider ${providerAgeLabel}`
                         : "· Fetch time unavailable"}
+                </span>
+              </>
+            ) : isLive && match.freshness_status === "FRESH" && !isStale && !hasScoreData ? (
+              <>
+                <Clock className="h-3 w-3 shrink-0 text-kb-blue-soft" aria-hidden="true" />
+                <span
+                  className="min-w-0 break-words text-slate-400"
+                  title={
+                    backendSyncedTime
+                      ? `Feed checked ${backendSyncedTime}, but no score data was supplied by the provider${
+                          providerAgeLabel
+                            ? `; provider reported update ${providerAgeLabel}`
+                            : "; provider update timestamp unavailable"
+                        }`
+                      : "Feed checked, but no score data was supplied by the provider"
+                  }
+                >
+                  {backendSyncedTime
+                    ? `Feed checked ${backendSyncedTime} · Score data pending${providerAgeLabel ? ` · Provider ${providerAgeLabel}` : ""}`
+                    : "Score data pending"}
                 </span>
               </>
             ) : isDelayed || isStale ? (

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Globe2, RefreshCw, Search } from "lucide-react";
 import { PlayerAvatar, TeamIdentityBadge, TournamentBadge } from "../components/CricketEntityMedia";
-import { GlobalMatchCard, isOverdueLive, isVerifiedLive } from "../components/GlobalMatchCard";
+import { GlobalMatchCard, isVerifiedLive } from "../components/GlobalMatchCard";
 import { ProviderAttribution } from "../components/ProviderAttribution";
 import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import { useRecoveryPoll } from "../hooks/useRecoveryPoll";
@@ -106,7 +106,6 @@ export function MatchExplorerPage() {
       const res = await fetchGlobalMatches(
         {
           status: statusFilter,
-          include_stale_live: statusFilter === "live" ? true : undefined,
           format: formatFilter,
           category: categoryFilter,
           date_from: dateFrom || undefined,
@@ -168,7 +167,8 @@ export function MatchExplorerPage() {
   const hasLiveInExplorer =
     statusFilter === "live" ||
     (data?.provider_status.live_match_count ?? 0) > 0 ||
-    (data?.matches.some((m) => isVerifiedLive(m) || isOverdueLive(m)) ?? false);
+    (data?.provider_status.stale_match_count ?? 0) > 0 ||
+    (data?.matches.some((m) => isVerifiedLive(m)) ?? false);
 
   useAutoRefresh({
     enabled: data?.provider_status.status !== "not_configured" && !error,
@@ -527,46 +527,24 @@ export function MatchExplorerPage() {
             const items = data?.matches ?? [];
             if (statusFilter === "live") {
               const freshLive = items.filter((m) => isVerifiedLive(m));
-              const overdueLive = items.filter((m) => isOverdueLive(m));
               return (
                 <div className="space-y-8">
-                  {freshLive.length > 0 && (
-                    <section className="space-y-3">
-                      <h2 className="text-sm font-semibold uppercase tracking-wider text-emerald-300">
-                        Live Matches ({freshLive.length})
-                      </h2>
+                  <section className="space-y-3">
+                    <h2 className="text-sm font-semibold uppercase tracking-wider text-emerald-300">
+                      Live Matches ({freshLive.length})
+                    </h2>
+                    {freshLive.length === 0 ? (
+                      <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-300">
+                        No fresh, verified live matches are currently active for this filter.
+                      </div>
+                    ) : (
                       <div className="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-3">
                         {freshLive.map((match) => (
                           <GlobalMatchCard key={match.id} match={match} />
                         ))}
                       </div>
-                    </section>
-                  )}
-                  {overdueLive.length > 0 && (
-                    <section className="space-y-3">
-                      <div>
-                        <h2 className="text-sm font-semibold uppercase tracking-wider text-amber-200">
-                          Unconfirmed Live — Updates Delayed / Stale ({overdueLive.length})
-                        </h2>
-                        <p className="mt-0.5 text-[11px] text-amber-200/85">
-                          Last known match status: LIVE · Completion not confirmed. Showing last known
-                          scores and timestamps while awaiting fresh provider updates.
-                        </p>
-                      </div>
-                      <div className="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-3">
-                        {overdueLive.map((match) => (
-                          <GlobalMatchCard key={match.id} match={match} />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                  {freshLive.length === 0 && overdueLive.length === 0 && (
-                    <div className="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-3">
-                      {items.map((match) => (
-                        <GlobalMatchCard key={match.id} match={match} />
-                      ))}
-                    </div>
-                  )}
+                    )}
+                  </section>
                 </div>
               );
             }
