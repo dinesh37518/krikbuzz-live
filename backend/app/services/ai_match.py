@@ -5,10 +5,11 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 import json
 import logging
+import math
 import re
 import time
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -19,7 +20,7 @@ from app.core.redis import RedisManager, redis_manager
 from app.models.ball import Ball
 from app.models.innings import Innings
 from app.models.match import Match
-from app.services.gemini import GeminiClient, gemini_client
+from app.services.gemini import GeminiClient, GeminiError, gemini_client
 from app.services.matches import MatchNotFoundError
 from app.services.scorecard import calculate_innings_scorecards, calculate_scorecard
 
@@ -30,10 +31,12 @@ _OFF_TOPIC_REDIRECT = (
     "Try asking about the score, overs, wickets, extras, recent deliveries, or player stats."
 )
 _INSUFFICIENT_DATA_REPLY = (
-    "That information is not available in the stored match data yet."
+    "I don't have enough match data to answer that yet. "
+    "(Not available in stored match data.)"
 )
 _NO_PLAYER_DATA_REPLY = (
-    "Player-level statistics are not available in the stored match data."
+    "I don't have enough match data to answer that yet. "
+    "(Player-level statistics are not available in the stored match data.)"
 )
 
 _CRICKET_KEYWORDS = (
@@ -112,8 +115,9 @@ MAX_CONTEXT_RECENT_BALLS = 20
 COMMENTARY_SYSTEM_INSTRUCTION = (
     "You are a concise, factual cricket commentator. Write EXACTLY ONE single line "
     "(under 25 words, no markdown, no newlines) describing ONLY the delivery given in JSON. "
+    "Mention batter, bowler, runs, boundaries, wickets, and extras only when supported by the JSON. "
     "Never invent player actions, shot names not implied by runs, injuries, crowds, records, "
-    "or events not present in the JSON. If striker or bowler is null, omit player names."
+    "or events not present in the JSON. If striker or bowler is null, omit that player's name."
 )
 
 ASK_SYSTEM_INSTRUCTION = (
@@ -153,11 +157,12 @@ class DeliveryCommentaryContext:
     innings_score: int
     innings_wickets: int
     innings_overs: str
+    dismissal_details: dict[str, Any] | None = None
 
 
 def build_commentary_prompts(ctx: DeliveryCommentaryContext) -> tuple[str, str]:
     """Build grounded (system_instruction, user_prompt) for one persisted ball."""
-    payload = {
+    payload: dict[str, Any] = {
         "match_id": ctx.match_id,
         "innings": ctx.innings_number,
         "batting_team": ctx.batting_team,
@@ -171,6 +176,8 @@ def build_commentary_prompts(ctx: DeliveryCommentaryContext) -> tuple[str, str]:
         "extras": ctx.extras,
         "total_runs": ctx.total_runs,
         "extra_type": ctx.extra_type,
+        "is_boundary_four": ctx.batsman_runs == 4 and ctx.extra_type != "wide",
+        "is_boundary_six": ctx.batsman_runs == 6 and ctx.extra_type != "wide",
         "is_wicket": ctx.is_wicket,
         "wicket_type": ctx.wicket_type,
         "is_legal_delivery": ctx.is_legal_delivery,
@@ -178,6 +185,8 @@ def build_commentary_prompts(ctx: DeliveryCommentaryContext) -> tuple[str, str]:
         "score_after_ball": f"{ctx.innings_score}/{ctx.innings_wickets}",
         "overs_after_ball": ctx.innings_overs,
     }
+    if ctx.is_wicket and ctx.dismissal_details:
+        payload["dismissal_details"] = ctx.dismissal_details
     user_prompt = f"DELIVERY_DATA={json.dumps(payload, separators=(',', ':'))}"
     return COMMENTARY_SYSTEM_INSTRUCTION, user_prompt
 
@@ -198,6 +207,32 @@ def is_off_topic_question(question: str) -> bool:
     if _OBVIOUS_OFF_TOPIC_PATTERNS.search(cleaned):
         return True
     return not any(keyword in cleaned for keyword in _CRICKET_KEYWORDS)
+
+
+_NON_BOWLER_WICKET_TYPES = frozenset(
+    {
+        "run_out",
+        "run out",
+        "retired_hurt",
+        "retired hurt",
+        "retired_out",
+        "retired out",
+        "obstructing_field",
+        "obstructing the field",
+        "timed_out",
+        "timed out",
+        "handled_ball",
+        "handled the ball",
+        "absent_hurt",
+        "absent hurt",
+    }
+)
+
+
+def _is_bowler_wicket(wicket_type: str | None) -> bool:
+    if not wicket_type:
+        return True
+    return wicket_type.strip().lower() not in _NON_BOWLER_WICKET_TYPES
 
 
 def build_match_context(db: Session, match_id: str) -> dict[str, Any]:
@@ -238,6 +273,10 @@ def build_match_context(db: Session, match_id: str) -> dict[str, Any]:
 
         batter_totals: dict[str, dict[str, int]] = {}
         bowler_totals: dict[str, dict[str, int]] = {}
+        partnerships: list[dict[str, Any]] = []
+        p_runs = 0
+        p_balls = 0
+        p_pair: tuple[str, str] | None = None
         for ball in inn_balls:
             if ball.striker_name:
                 stats = batter_totals.setdefault(
@@ -254,8 +293,36 @@ def build_match_context(db: Session, match_id: str) -> dict[str, Any]:
                     bstats["runs_conceded"] += ball.total_runs
                 if ball.is_legal_delivery:
                     bstats["legal_balls"] += 1
-                if ball.is_wicket and ball.wicket_type != "run_out":
+                if ball.is_wicket and _is_bowler_wicket(ball.wicket_type):
                     bstats["wickets"] += 1
+            if ball.striker_name and ball.non_striker_name:
+                pair = tuple(sorted((ball.striker_name, ball.non_striker_name)))
+                if p_pair is None:
+                    p_pair = pair
+                p_runs += ball.total_runs
+                if ball.is_legal_delivery:
+                    p_balls += 1
+                if ball.is_wicket:
+                    partnerships.append(
+                        {"batters": list(p_pair), "runs": p_runs, "balls": p_balls, "completed": True}
+                    )
+                    p_pair = None
+                    p_runs = 0
+                    p_balls = 0
+        if p_pair is not None and (p_runs > 0 or p_balls > 0):
+            partnerships.append(
+                {"batters": list(p_pair), "runs": p_runs, "balls": p_balls, "completed": False}
+            )
+
+        runs_remaining: int | None = None
+        required_run_rate: float | None = None
+        if inn.target_runs is not None:
+            runs_remaining = max(0, inn.target_runs - sc.total_runs)
+            balls_rem = max(0, match.overs_limit * 6 - sc.legal_balls)
+            if not inn.is_completed and runs_remaining > 0 and balls_rem > 0:
+                required_run_rate = round(runs_remaining / (balls_rem / 6.0), 2)
+            elif runs_remaining == 0:
+                required_run_rate = 0.0
 
         innings_context.append(
             {
@@ -264,6 +331,8 @@ def build_match_context(db: Session, match_id: str) -> dict[str, Any]:
                 "bowling_team": inn.bowling_team.name,
                 "is_completed": inn.is_completed,
                 "target_runs": inn.target_runs,
+                "runs_remaining": runs_remaining,
+                "required_run_rate": required_run_rate,
                 "current_striker": inn.striker_name,
                 "current_non_striker": inn.non_striker_name,
                 "current_bowler": inn.bowler_name,
@@ -281,6 +350,9 @@ def build_match_context(db: Session, match_id: str) -> dict[str, Any]:
                     "leg_bye": sc.extras_breakdown.leg_bye,
                     "penalty": sc.extras_breakdown.penalty,
                 },
+                "partnerships": sorted(
+                    partnerships, key=lambda p: (-p["runs"], p["balls"])
+                ),
                 "batters": [
                     {"name": name, **stats}
                     for name, stats in sorted(
@@ -336,6 +408,155 @@ def build_match_context(db: Session, match_id: str) -> dict[str, Any]:
     }
 
 
+def compute_match_fact(context: dict[str, Any], question: str) -> str | None:
+    """Compute exact deterministic answers from stored match context without LLM arithmetic."""
+    q = " ".join(question.strip().lower().split())
+    innings_list: list[dict[str, Any]] = context.get("innings") or []
+    active_num = context.get("current_innings")
+    active = next((i for i in innings_list if i.get("innings_number") == active_num), None)
+    if active is None and innings_list:
+        active = innings_list[-1]
+
+    if context.get("total_persisted_balls", 0) == 0 and _BALL_STATS_QUERY.search(q):
+        return _INSUFFICIENT_DATA_REPLY
+
+    if not innings_list or active is None:
+        return _INSUFFICIENT_DATA_REPLY
+
+    all_batters = [b for inn in innings_list for b in (inn.get("batters") or [])]
+    all_bowlers = [b for inn in innings_list for b in (inn.get("bowlers") or [])]
+    all_partnerships = [p for inn in innings_list for p in (inn.get("partnerships") or [])]
+
+    # Top scorer / most runs (handles ties accurately)
+    if re.search(r"\b(top scorer|highest scorer|highest run scorer|most runs|who scored the most)\b", q):
+        if not all_batters:
+            return _INSUFFICIENT_DATA_REPLY
+        max_runs = max(b["runs"] for b in all_batters)
+        leaders = [b for b in all_batters if b["runs"] == max_runs]
+        if len(leaders) > 1:
+            joined = "; ".join(f"{b['name']} ({b['runs']} runs, {b['balls_faced']} balls)" for b in leaders)
+            return f"Tied top scorers: {joined}."
+        best = leaders[0]
+        return (
+            f"{best['name']} is the top scorer with {best['runs']} runs "
+            f"off {best['balls_faced']} balls."
+        )
+
+    # Most wickets / top bowler (bowler wickets only + ties)
+    if re.search(r"\b(most wickets|highest wicket|top wicket|best bowler|who took the most)\b", q):
+        if not all_bowlers:
+            return _INSUFFICIENT_DATA_REPLY
+        with_wkts = [b for b in all_bowlers if b["wickets"] > 0]
+        if not with_wkts:
+            return _INSUFFICIENT_DATA_REPLY
+        max_wkts = max(b["wickets"] for b in with_wkts)
+        leaders = [b for b in with_wkts if b["wickets"] == max_wkts]
+        if len(leaders) > 1:
+            joined = "; ".join(
+                f"{b['name']} ({b['wickets']} wkts for {b['runs_conceded']} runs)"
+                for b in leaders
+            )
+            return f"Tied highest wicket takers: {joined}."
+        best = leaders[0]
+        return (
+            f"{best['name']} has taken the most wickets with {best['wickets']} "
+            f"wicket{'s' if best['wickets'] != 1 else ''} for {best['runs_conceded']} runs."
+        )
+
+    # Match result / winner (completed matches only)
+    if re.search(r"\b(who won|winner|result|won by)\b", q):
+        if context.get("match_status") != "completed" or len(innings_list) < 2:
+            return (
+                f"Match status is {context.get('match_status')}; no official final result is available yet."
+            )
+        i1, i2 = innings_list[0], innings_list[1]
+        if i2["score"] > i1["score"]:
+            wkts_left = max(0, 10 - i2["wickets"])
+            return f"{i2['batting_team']} won by {wkts_left} wicket{'s' if wkts_left != 1 else ''}."
+        if i1["score"] > i2["score"]:
+            margin = i1["score"] - i2["score"]
+            return f"{i1['batting_team']} won by {margin} run{'s' if margin != 1 else ''}."
+        return "Match tied."
+
+    # Specific innings summary
+    inn_m = re.search(r"\b(first|1st|second|2nd)\s+inn(?:ing|ings)?\b", q)
+    if inn_m:
+        target_num = 1 if inn_m.group(1) in {"first", "1st"} else 2
+        target_inn = next((i for i in innings_list if i.get("innings_number") == target_num), None)
+        if target_inn is None:
+            return _INSUFFICIENT_DATA_REPLY
+        return (
+            f"Innings {target_num} ({target_inn['batting_team']}): "
+            f"{target_inn['score']}/{target_inn['wickets']} in {target_inn['overs']} overs "
+            f"(extras: {target_inn['extras']['total']})."
+        )
+
+    # Specific batter runs ("how many runs did X score")
+    batter_q = re.search(r"how many runs did ([a-z][a-z\s.'-]{1,40}?)\s+(?:score|make|get)\b", q)
+    if batter_q:
+        target_name = batter_q.group(1).strip()
+        match_batter = next(
+            (b for b in all_batters if target_name in b["name"].lower()),
+            None,
+        )
+        if match_batter is None:
+            return _INSUFFICIENT_DATA_REPLY
+        return (
+            f"{match_batter['name']} has scored {match_batter['runs']} runs "
+            f"off {match_batter['balls_faced']} balls."
+        )
+
+    # Highest partnership
+    if "partnership" in q:
+        if not all_partnerships:
+            return _INSUFFICIENT_DATA_REPLY
+        best_p = max(all_partnerships, key=lambda p: (p["runs"], -p["balls"]))
+        b1, b2 = best_p["batters"]
+        return (
+            f"The highest partnership is {best_p['runs']} runs "
+            f"({best_p['balls']} balls) between {b1} and {b2}."
+        )
+
+    # Target & required run rate
+    if "required run rate" in q or "rrr" in q:
+        if active.get("required_run_rate") is None or active.get("target_runs") is None:
+            return _INSUFFICIENT_DATA_REPLY
+        return (
+            f"The required run rate is {active['required_run_rate']:.2f} "
+            f"(target {active['target_runs']}, {active['runs_remaining']} needed)."
+        )
+
+    if "target" in q:
+        if active.get("target_runs") is None:
+            return _INSUFFICIENT_DATA_REPLY
+        rem = active.get("runs_remaining")
+        suffix = f" ({rem} runs remaining)." if rem is not None else "."
+        return f"The target is {active['target_runs']} runs{suffix}"
+
+    # Current run rate
+    if "current run rate" in q or "run rate" in q or "crr" in q:
+        return (
+            f"The current run rate is {active['run_rate']:.2f} "
+            f"({active['score']}/{active['wickets']} in {active['overs']} overs)."
+        )
+
+    # Wickets fallen
+    if re.search(r"\bhow many wickets\b|\btotal wickets\b", q):
+        return (
+            f"{active['wickets']} wicket{'s have' if active['wickets'] != 1 else ' has'} "
+            f"fallen in innings {active['innings_number']} ({active['score']}/{active['wickets']})."
+        )
+
+    # Total score / runs
+    if re.search(r"\b(total runs|current score|what is the score)\b", q):
+        return (
+            f"{active['batting_team']} are {active['score']}/{active['wickets']} "
+            f"after {active['overs']} overs."
+        )
+
+    return None
+
+
 async def answer_match_question(
     context: dict[str, Any],
     question: str,
@@ -356,17 +577,33 @@ async def answer_match_question(
     if not context["has_player_tracking"] and _PLAYER_STATS_QUERY.search(cleaned_question):
         return _NO_PLAYER_DATA_REPLY
 
+    verified_fact = compute_match_fact(context, cleaned_question)
+    fact_line = f"VERIFIED_FACT={verified_fact}\n" if verified_fact else ""
+
+    if verified_fact and cfg.gemini_api_key is None:
+        return verified_fact
+
     user_prompt = (
         f"MATCH_DATA={json.dumps(context, separators=(',', ':'))}\n"
+        f"{fact_line}"
         f"QUESTION={cleaned_question}"
     )
-    raw_answer, _model = await client.generate_text(
-        system_instruction=ASK_SYSTEM_INSTRUCTION,
-        user_prompt=user_prompt,
-        max_output_tokens=220,
-        temperature=0.1,
-        settings=cfg,
-    )
+    try:
+        raw_answer, _model = await client.generate_text(
+            system_instruction=ASK_SYSTEM_INSTRUCTION,
+            user_prompt=user_prompt,
+            max_output_tokens=220,
+            temperature=0.1,
+            settings=cfg,
+        )
+    except GeminiError as exc:
+        if verified_fact:
+            logger.warning(
+                "Ask Match AI Gemini phrasing failed (%s); returning deterministic verified fact.",
+                exc.category,
+            )
+            return verified_fact
+        raise
     answer = " ".join(raw_answer.split()).strip()
     if cfg.gemini_api_key is not None:
         secret_val = cfg.gemini_api_key.get_secret_value()
@@ -376,39 +613,139 @@ async def answer_match_question(
     return answer or _INSUFFICIENT_DATA_REPLY
 
 
-class AskRateLimiter:
-    """Per-user fixed-window rate limiter using Redis when connected, memory otherwise."""
+# Atomic Redis Lua sliding-window limiter using Redis server TIME (zero cross-instance skew).
+# KEYS[1]: sorted set key | ARGV[1]: window_ms | ARGV[2]: limit | ARGV[3]: unique member id
+# Returns {allowed (1 or 0), retry_after_seconds}.
+_SLIDING_WINDOW_LUA = """
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local window_ms = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local member = ARGV[3]
+local cutoff_ms = now_ms - window_ms
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', cutoff_ms)
+local count = redis.call('ZCARD', KEYS[1])
+if count >= limit then
+  local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+  local retry_ms = window_ms
+  if oldest and oldest[2] then
+    retry_ms = math.max(1000, window_ms - (now_ms - tonumber(oldest[2])))
+  end
+  redis.call('PEXPIRE', KEYS[1], window_ms + 1000)
+  return {0, math.ceil(retry_ms / 1000)}
+end
+redis.call('ZADD', KEYS[1], now_ms, member)
+redis.call('PEXPIRE', KEYS[1], window_ms + 1000)
+return {1, 0}
+"""
 
-    def __init__(self, redis_mgr: RedisManager = redis_manager) -> None:
+
+class RateLimiterUnavailableError(RuntimeError):
+    """Raised when a fail-closed shared rate limiter cannot be enforced."""
+
+
+class AskRateLimiter:
+    """Per-user rolling sliding-window rate limiter using atomic Redis Lua.
+
+    When fail_closed_when_configured=True and REDIS_URL is configured, Redis outages raise
+    RateLimiterUnavailableError instead of falling back to per-process memory so multiple
+    backend instances cannot bypass the shared limit.
+    """
+
+    def __init__(
+        self,
+        redis_mgr: RedisManager = redis_manager,
+        *,
+        key_prefix: str = "ask-rl",
+        window_seconds: int = 60,
+        fail_closed_when_configured: bool = False,
+    ) -> None:
         self._redis_manager = redis_mgr
+        self._key_prefix = key_prefix
+        self._window_seconds = window_seconds
+        self._fail_closed_when_configured = fail_closed_when_configured
         self._lock = asyncio.Lock()
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
 
-    async def allow(self, user_id: UUID, limit_per_minute: int) -> bool:
-        key = f"krikbuzz:ask-rl:{user_id}"
+    async def check_limit(
+        self,
+        user_id: UUID,
+        limit: int,
+        *,
+        window_seconds: int | None = None,
+    ) -> tuple[bool, int]:
+        """Return (allowed, retry_after_seconds) for a rolling window of window_seconds."""
+        effective_window = max(1, int(window_seconds if window_seconds is not None else self._window_seconds))
+        safe_limit = max(1, int(limit))
+        window_ms = effective_window * 1000
+        key = f"krikbuzz:{self._key_prefix}:{user_id}"
         client = self._redis_manager.client if self._redis_manager.is_connected else None
+        if client is None and self._fail_closed_when_configured and get_settings().is_redis_configured:
+            # Attempt a bounded non-blocking reconnect (returns immediately while in backoff).
+            if await self._redis_manager.ensure_connected():
+                client = self._redis_manager.client if self._redis_manager.is_connected else None
+
         if client is not None:
             try:
-                count = await client.incr(key)
-                if count == 1:
-                    await client.expire(key, 60)
-                return int(count) <= limit_per_minute
-            except (RedisError, OSError, TimeoutError) as exc:
+                res = await client.eval(
+                    _SLIDING_WINDOW_LUA,
+                    1,
+                    key,
+                    str(window_ms),
+                    str(safe_limit),
+                    uuid4().hex,
+                )
+                allowed = bool(int(res[0]))
+                retry_after = max(0, int(res[1])) if len(res) > 1 else (0 if allowed else effective_window)
+                return allowed, (0 if allowed else max(1, retry_after))
+            except (RedisError, OSError, TimeoutError, ValueError, TypeError, IndexError) as exc:
+                self._redis_manager.mark_connection_failed(
+                    failed_client=client,
+                    reason=type(exc).__name__,
+                )
+                if self._fail_closed_when_configured and get_settings().is_redis_configured:
+                    logger.warning(
+                        "Shared Redis rate limit unavailable (%s); failing closed.",
+                        type(exc).__name__,
+                    )
+                    raise RateLimiterUnavailableError(
+                        "Shared rate limiting is temporarily unavailable."
+                    ) from exc
                 logger.warning(
-                    "Redis rate limit unavailable (%s); falling back to memory limiter.",
+                    "Redis rate limit unavailable (%s); falling back to per-process memory limiter.",
                     type(exc).__name__,
                 )
+        elif self._fail_closed_when_configured and get_settings().is_redis_configured:
+            logger.warning("Shared Redis rate limit disconnected; failing closed.")
+            raise RateLimiterUnavailableError(
+                "Shared rate limiting is temporarily unavailable."
+            )
 
         now = time.monotonic()
-        cutoff = now - 60.0
+        cutoff = now - float(effective_window)
         async with self._lock:
             bucket = self._buckets[str(user_id)]
-            while bucket and bucket[0] < cutoff:
+            while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
-            if len(bucket) >= limit_per_minute:
-                return False
+            if len(bucket) >= safe_limit:
+                retry_after = max(1, int(math.ceil((bucket[0] + float(effective_window)) - now)))
+                return False, retry_after
             bucket.append(now)
-            return True
+            return True, 0
+
+    async def allow(
+        self,
+        user_id: UUID,
+        limit_per_minute: int,
+        *,
+        window_seconds: int | None = None,
+    ) -> bool:
+        allowed, _retry_after = await self.check_limit(
+            user_id,
+            limit_per_minute,
+            window_seconds=window_seconds,
+        )
+        return allowed
 
 
-ask_rate_limiter = AskRateLimiter()
+ask_rate_limiter = AskRateLimiter(key_prefix="ask-rl")

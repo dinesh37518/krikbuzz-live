@@ -1,6 +1,6 @@
 # Krikbuzz Live — System Architecture
 
-> **Status:** Complete full-stack architecture implemented (Phases 00–09). PostgreSQL migrations `0001`–`0005`, idempotent `demo` seed, SQLAlchemy 2.x layer, Argon2id + HS256 JWT auth, admin bootstrap CLI, scorecard engine, match/ball/commentary/ask APIs, persistent demo ball simulator, gap-free WebSocket feed with Redis Pub/Sub adapter, over-based predictions, leaderboards, moderated fan chat, admin overview, full glassmorphism React frontend, and Vercel/Render deployment configs are implemented. Live Gemini AI and live Redis multi-instance Pub/Sub activate automatically when `GEMINI_API_KEY` and `REDIS_URL` are supplied in `backend/.env` or hosting environment settings.
+> **Status:** Hardened in Phase 09.1. PostgreSQL migrations `0001`–`0006`, idempotent `demo` seed, SQLAlchemy 2.x layer, Argon2id + HS256 JWT auth, admin bootstrap CLI, scorecard engine, match/ball/commentary/ask APIs, persistent demo ball simulator, gap-free WebSocket feed with `event_id` non-ball deduplication & Redis Pub/Sub adapter, bucket-based (`0-5`, `6-10`, `11+`) `10/3/0` over predictions with transactional row locking, leaderboards, fail-closed fan chat moderation (`201`/`422`/`503`) with audited admin review, atomic Redis Lua rate limiting, full glassmorphism React frontend, and hardened Vercel/Render deployment configs are implemented.
 
 ## 1. High-Level System Overview
 
@@ -101,8 +101,8 @@ Versioned SQL migrations live in `database/migrations/` and idempotent seed scri
 - `innings` — UUID PK, `match_id`, `innings_number`, teams, player tracking (`striker_name`, `non_striker_name`, `bowler_name`, `next_batter_index`, `target_runs`), summary columns, `is_completed`, timestamps.
 - `balls` — UUID PK, `match_id`, `innings_id` (indexed composite FK), monotonic `sequence_number` per match, delivery position, player columns, `is_simulated`, runs/extras/wicket checks, timestamps.
 - `ball_commentary` — UUID PK, `match_id`, unique `ball_id`, unique `(match_id, sequence_number)`, `status` (`pending` | `completed` | `failed`), `commentary`, `model_name`, `attempts`, `error_category`, timestamps.
-- `predictions` — UUID PK, `match_id`, composite FK `(innings_id, match_id)`, `user_id`, unique `(user_id, innings_id, target_over_number)`, `predicted_runs` (0–60), `actual_runs`, `points_awarded`, `status` (`pending` | `scored` | `void`), `scored_at`, timestamps.
-- `chat_messages` — UUID PK, `match_id`, `user_id`, `body` (1–400 chars), `moderation_status` (`approved` | `flagged` | `removed`), `moderation_reason`, timestamps.
+- `predictions` — UUID PK, `match_id`, composite FK `(innings_id, match_id)`, `user_id`, unique `(user_id, innings_id, target_over_number)`, `predicted_bucket` (`0-5` | `6-10` | `11+`), nullable legacy `predicted_runs`, `actual_runs`, `actual_bucket`, `points_awarded` (`10`/`3`/`0`), `status` (`pending` | `scored` | `void`; incomplete innings-ending overs voided), `scored_at`, timestamps.
+- `chat_messages` — UUID PK, `match_id`, `user_id`, `body` (1–400 chars), `moderation_status` (`approved` | `pending_review` | `flagged` | `rejected` | `removed`), `moderation_reason`, `reviewed_by`, `reviewed_at`, timestamps.
 
 All `public` tables have Row Level Security enabled and direct `anon`/`authenticated` PostgREST privileges revoked so all access flows through the FastAPI backend.
 

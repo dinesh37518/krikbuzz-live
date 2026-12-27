@@ -83,10 +83,11 @@ def to_ball_response(ball: Ball, innings_number: int) -> BallResponse:
     )
 
 
-def list_public_matches(db: Session) -> list[MatchSummaryResponse]:
+def list_public_matches(db: Session, *, include_demo: bool = True) -> list[MatchSummaryResponse]:
     """Return all persisted matches with live scorecards derived from ball records.
 
-    Uses batched queries (no N+1 per-match ball lookups).
+    Uses batched queries (no N+1 per-match ball lookups). When include_demo is
+    False, the internal demo simulator match is excluded from public listings.
     """
     status_order = case(
         (Match.match_status == "live", 0),
@@ -94,19 +95,19 @@ def list_public_matches(db: Session) -> list[MatchSummaryResponse]:
         else_=2,
     )
 
-    matches = list(
-        db.scalars(
-            select(Match)
-            .options(
-                joinedload(Match.home_team),
-                joinedload(Match.away_team),
-                joinedload(Match.innings).joinedload(Innings.batting_team),
-            )
-            .order_by(status_order, Match.scheduled_at.asc(), Match.id.asc())
+    stmt = (
+        select(Match)
+        .options(
+            joinedload(Match.home_team),
+            joinedload(Match.away_team),
+            joinedload(Match.innings).joinedload(Innings.batting_team),
         )
-        .unique()
-        .all()
+        .order_by(status_order, Match.scheduled_at.asc(), Match.id.asc())
     )
+    if not include_demo:
+        stmt = stmt.where(Match.id != "demo")
+
+    matches = list(db.scalars(stmt).unique().all())
     if not matches:
         return []
 
@@ -192,9 +193,21 @@ def get_match_detail(db: Session, match_id: str) -> MatchDetailResponse:
     innings_responses: list[InningsScorecardResponse] = []
     active_innings: Innings | None = None
     active_scorecard_resp: ScorecardResponse | None = None
+    active_chase: tuple[int | None, int | None, int | None, float | None] = (None, None, None, None)
 
     for inn in sorted(match.innings, key=lambda item: item.innings_number):
         sc_resp = to_scorecard_response(scorecards_by_innings.get(inn.id, empty_scorecard))
+        runs_rem: int | None = None
+        balls_rem: int | None = None
+        req_rr: float | None = None
+        if inn.target_runs is not None:
+            runs_rem = max(0, inn.target_runs - sc_resp.total_runs)
+            total_balls_limit = max(0, match.overs_limit * 6)
+            balls_rem = max(0, total_balls_limit - sc_resp.legal_balls)
+            if not inn.is_completed and runs_rem > 0 and balls_rem > 0:
+                req_rr = round(runs_rem / (balls_rem / 6.0), 2)
+            elif runs_rem == 0:
+                req_rr = 0.0
         innings_responses.append(
             InningsScorecardResponse(
                 id=inn.id,
@@ -206,12 +219,16 @@ def get_match_detail(db: Session, match_id: str) -> MatchDetailResponse:
                 non_striker=inn.non_striker_name,
                 bowler=inn.bowler_name,
                 target_runs=inn.target_runs,
+                runs_remaining=runs_rem,
+                balls_remaining=balls_rem,
+                required_run_rate=req_rr,
                 scorecard=sc_resp,
             )
         )
         if inn.innings_number == match.current_innings:
             active_innings = inn
             active_scorecard_resp = sc_resp
+            active_chase = (inn.target_runs, runs_rem, balls_rem, req_rr)
 
     effective_sc = active_scorecard_resp or to_scorecard_response(empty_scorecard)
     batting_team = TeamSummary.model_validate(active_innings.batting_team) if active_innings else None
@@ -228,6 +245,10 @@ def get_match_detail(db: Session, match_id: str) -> MatchDetailResponse:
         match_status=match.match_status,  # type: ignore[arg-type]
         current_innings=match.current_innings,
         overs_limit=match.overs_limit,
+        target_runs=active_chase[0],
+        runs_remaining=active_chase[1],
+        balls_remaining=active_chase[2],
+        required_run_rate=active_chase[3],
         score=effective_sc.total_runs,
         wickets=effective_sc.wickets,
         legal_balls=effective_sc.legal_balls,

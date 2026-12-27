@@ -39,6 +39,7 @@ build/
 # Logs & temporary files
 *.log
 tmp/
+scratch/
 
 # IDEs & OS
 .vscode/

@@ -50,14 +50,59 @@ def build_commentary_event(
     match_id: str,
     sequence_number: int,
     commentary: str,
+    model_name: str | None = None,
 ) -> dict[str, object]:
-    """Build the WebSocket commentary event payload."""
-    return {
+    """Build the WebSocket commentary event payload with deterministic event_id."""
+    event: dict[str, object] = {
         "type": "commentary",
+        "event_id": f"commentary:{match_id}:{sequence_number}",
         "match_id": match_id,
         "seq": sequence_number,
         "commentary": commentary,
     }
+    if model_name:
+        event["model_name"] = model_name
+    return event
+
+
+def build_commentary_status_event(
+    *,
+    match_id: str,
+    sequence_number: int,
+    status: str,
+    error_category: str | None = None,
+) -> dict[str, object]:
+    """Build a deterministic status update so clients leave 'pending' on failure."""
+    event: dict[str, object] = {
+        "type": "commentary_status",
+        "event_id": f"commentary_status:{match_id}:{sequence_number}:{status}",
+        "match_id": match_id,
+        "seq": sequence_number,
+        "status": status,
+    }
+    if error_category:
+        event["error_category"] = error_category
+    return event
+
+
+def _load_pending_jobs(db_mgr: DatabaseManager, *, limit: int = 25) -> list[CommentaryJob]:
+    """Find persisted deliveries missing completed commentary (never re-runs failed/completed)."""
+    with db_mgr.create_session() as db:
+        rows = db.execute(
+            select(Ball.match_id, Ball.id, Ball.sequence_number)
+            .outerjoin(
+                BallCommentary,
+                (BallCommentary.match_id == Ball.match_id)
+                & (BallCommentary.sequence_number == Ball.sequence_number),
+            )
+            .where((BallCommentary.id.is_(None)) | (BallCommentary.status == "pending"))
+            .order_by(Ball.match_id.asc(), Ball.sequence_number.asc())
+            .limit(max(1, min(limit, 100)))
+        ).all()
+        return [
+            CommentaryJob(match_id=match_id, ball_id=ball_id, sequence_number=int(seq))
+            for match_id, ball_id, seq in rows
+        ]
 
 
 def _load_job_context(
@@ -161,6 +206,11 @@ def _load_job_context(
                 innings_score=sc.total_runs,
                 innings_wickets=sc.wickets,
                 innings_overs=sc.overs,
+                dismissal_details=(
+                    ball.dismissal_details
+                    if isinstance(ball.dismissal_details, dict)
+                    else None
+                ),
             ),
         )
 
@@ -196,8 +246,20 @@ def _persist_completed(
         row.model_name = model_name
         row.attempts = attempts
         row.error_category = None
-        db.commit()
-        return True
+        try:
+            db.commit()
+            return True
+        except IntegrityError:
+            db.rollback()
+            existing = db.scalar(
+                select(BallCommentary).where(
+                    BallCommentary.match_id == job.match_id,
+                    BallCommentary.sequence_number == job.sequence_number,
+                )
+            )
+            if existing is not None and existing.status == "completed":
+                return False
+            raise
 
 
 def _persist_failed(
@@ -228,7 +290,11 @@ def _persist_failed(
         row.status = "failed"
         row.attempts = attempts
         row.error_category = error_category[:64]
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return
 
 
 class CommentaryWorker:
@@ -327,6 +393,29 @@ class CommentaryWorker:
             if already_completed or ctx is None:
                 return False
 
+            # Never fabricate commentary when core delivery position data is invalid.
+            if ctx.over_number < 0 or ctx.ball_in_over < 1:
+                try:
+                    await asyncio.to_thread(
+                        _persist_failed,
+                        self._db_manager,
+                        job,
+                        attempts=0,
+                        error_category="invalid_delivery",
+                    )
+                    await self._event_hub.publish_commentary(
+                        job.match_id,
+                        build_commentary_status_event(
+                            match_id=job.match_id,
+                            sequence_number=job.sequence_number,
+                            status="failed",
+                            error_category="invalid_delivery",
+                        ),
+                    )
+                except (DatabaseUnavailableError, SQLAlchemyError):
+                    pass
+                return False
+
             if cfg.gemini_api_key is None:
                 try:
                     await asyncio.to_thread(
@@ -335,6 +424,15 @@ class CommentaryWorker:
                         job,
                         attempts=0,
                         error_category="unavailable",
+                    )
+                    await self._event_hub.publish_commentary(
+                        job.match_id,
+                        build_commentary_status_event(
+                            match_id=job.match_id,
+                            sequence_number=job.sequence_number,
+                            status="failed",
+                            error_category="unavailable",
+                        ),
                     )
                 except (DatabaseUnavailableError, SQLAlchemyError):
                     pass
@@ -355,6 +453,11 @@ class CommentaryWorker:
                         settings=cfg,
                     )
                     line = sanitize_one_line_commentary(raw_text)
+                    secret_val = cfg.gemini_api_key.get_secret_value()
+                    if secret_val and secret_val in line:
+                        logger.warning("Redacted unexpected secret echo from commentary output.")
+                        last_category = "invalid_output"
+                        break
                     if not line:
                         last_category = "empty_response"
                         break
@@ -371,6 +474,7 @@ class CommentaryWorker:
                             match_id=job.match_id,
                             sequence_number=job.sequence_number,
                             commentary=line,
+                            model_name=model_name,
                         )
                         await self._event_hub.publish_commentary(job.match_id, event)
                     return committed
@@ -407,14 +511,44 @@ class CommentaryWorker:
                     attempts=attempts_done,
                     error_category=last_category,
                 )
+                await self._event_hub.publish_commentary(
+                    job.match_id,
+                    build_commentary_status_event(
+                        match_id=job.match_id,
+                        sequence_number=job.sequence_number,
+                        status="failed",
+                        error_category=last_category,
+                    ),
+                )
             except (DatabaseUnavailableError, SQLAlchemyError):
                 pass
             return False
         finally:
             self._queued_keys.discard(key)
 
+    async def _recover_pending_jobs(self) -> None:
+        """Queue persisted deliveries left without commentary before restart (bounded)."""
+        cfg = self._settings_override or get_settings()
+        if not cfg.commentary_enabled or cfg.gemini_api_key is None:
+            return
+        try:
+            pending = await asyncio.to_thread(_load_pending_jobs, self._db_manager, limit=25)
+        except (DatabaseUnavailableError, SQLAlchemyError, OSError) as exc:
+            logger.warning(
+                "Pending commentary recovery query skipped (%s).",
+                type(exc).__name__,
+            )
+            return
+        queued = 0
+        for job in pending:
+            if self.enqueue(job):
+                queued += 1
+        if queued > 0:
+            logger.info("Recovered %d pending delivery commentary job(s) from PostgreSQL.", queued)
+
     async def _run_loop(self) -> None:
         try:
+            await self._recover_pending_jobs()
             while not self._stop_event.is_set():
                 job = await self._queue.get()
                 try:

@@ -66,7 +66,7 @@ class GeminiClient:
             raise GeminiUnavailableError("Gemini API key is not configured.")
 
         api_key = cfg.gemini_api_key.get_secret_value()
-        model = cfg.gemini_model.strip() or "gemini-2.5-flash"
+        model = cfg.gemini_model.strip() or "gemini-3.5-flash-lite"
         url = f"{_GEMINI_API_BASE}/{model}:generateContent"
         body = {
             "systemInstruction": {"parts": [{"text": system_instruction}]},

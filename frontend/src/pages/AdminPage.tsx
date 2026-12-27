@@ -6,17 +6,52 @@ import {
   ApiError,
   controlSimulator,
   fetchAdminOverview,
+  fetchModerationQueue,
   moderateChatMessage,
 } from "../services/api";
-import type { AdminOverviewResponse } from "../types/api";
+import type {
+  AdminOverviewResponse,
+  ModerationQueueResponse,
+  ModerationQueueStatusFilter,
+} from "../types/api";
+
+const QUEUE_FILTERS: ReadonlyArray<[ModerationQueueStatusFilter, string]> = [
+  ["all", "All Queue"],
+  ["pending_review", "Pending Review"],
+  ["flagged", "Flagged"],
+  ["rejected", "Rejected"],
+  ["removed", "Removed"],
+  ["approved", "Approved"],
+];
 
 export function AdminPage() {
   const { token } = useAuth();
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
+  const [queue, setQueue] = useState<ModerationQueueResponse | null>(null);
+  const [queueStatus, setQueueStatus] = useState<ModerationQueueStatusFilter>("all");
+  const [queuePage, setQueuePage] = useState(1);
+  const [queueLoading, setQueueLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const loadQueue = useCallback(async () => {
+    if (!token) return;
+    setQueueLoading(true);
+    try {
+      const q = await fetchModerationQueue(token, {
+        status: queueStatus,
+        page: queuePage,
+        page_size: 25,
+      });
+      setQueue(q);
+    } catch (err: unknown) {
+      setError(err instanceof ApiError ? err.message : "Failed to load moderation queue.");
+    } finally {
+      setQueueLoading(false);
+    }
+  }, [token, queueStatus, queuePage]);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -34,6 +69,10 @@ export function AdminPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    void loadQueue();
+  }, [loadQueue]);
 
   const handleSimAction = async (action: "step" | "start" | "pause" | "stop") => {
     if (!token) return;
@@ -54,12 +93,12 @@ export function AdminPage() {
   const handleModerate = async (
     matchId: string,
     messageId: string,
-    status: "approved" | "removed",
+    status: "approved" | "rejected" | "removed",
   ) => {
     if (!token) return;
     try {
       await moderateChatMessage(token, matchId, messageId, status);
-      await load();
+      await Promise.all([load(), loadQueue()]);
     } catch {
       setError("Failed to update moderation status.");
     }
@@ -154,47 +193,107 @@ export function AdminPage() {
             </div>
 
             <div className="space-y-3">
-              <h2 className="text-sm font-semibold text-white">Moderation Queue</h2>
-              {overview.flagged_or_removed_messages.length === 0 ? (
-                <p className="text-xs text-slate-400">No flagged or removed messages.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {overview.flagged_or_removed_messages.map((msg) => (
-                    <li
-                      key={msg.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-kb-blue-soft/12 bg-kb-bg/65 p-4 text-xs"
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-white">
+                  Moderation Queue
+                  {queue && (
+                    <span className="ml-2 text-xs font-normal text-slate-400 tabular-nums">
+                      ({queue.total} total · {queue.pending_review_count} pending review)
+                    </span>
+                  )}
+                </h2>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUEUE_FILTERS.map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        setQueueStatus(val);
+                        setQueuePage(1);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                        queueStatus === val
+                          ? "border border-kb-purple bg-kb-purple/25 text-white"
+                          : "border border-kb-blue-soft/15 bg-kb-bg/60 text-slate-400 hover:text-white"
+                      }`}
                     >
-                      <div className="space-y-1">
-                        <p className="font-semibold text-white">
-                          {msg.user_name}{" "}
-                          <span className="font-normal text-slate-400">
-                            on {msg.match_id} &middot; {msg.moderation_status}
-                          </span>
-                        </p>
-                        <p className="text-slate-300">{msg.body}</p>
-                        {msg.moderation_reason && (
-                          <p className="text-[11px] text-rose-300">{msg.moderation_reason}</p>
-                        )}
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleModerate(msg.match_id, msg.id, "approved")}
-                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-200 cursor-pointer"
-                        >
-                          <Check className="h-3 w-3" /> Restore
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleModerate(msg.match_id, msg.id, "removed")}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-1.5 text-rose-200 cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" /> Keep Removed
-                        </button>
-                      </div>
-                    </li>
+                      {label}
+                    </button>
                   ))}
-                </ul>
+                </div>
+              </div>
+              {(() => {
+                const queueItems = queue?.items ?? overview.flagged_or_removed_messages;
+                if (queueLoading && !queue) {
+                  return <p className="text-xs text-kb-blue-soft">Loading moderation queue...</p>;
+                }
+                if (queueItems.length === 0) {
+                  return <p className="text-xs text-slate-400">No messages match this filter.</p>;
+                }
+                return (
+                  <ul className="space-y-2">
+                    {queueItems.map((msg) => (
+                      <li
+                        key={msg.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-kb-blue-soft/12 bg-kb-bg/65 p-4 text-xs"
+                      >
+                        <div className="space-y-1">
+                          <p className="font-semibold text-white">
+                            {msg.user_name}{" "}
+                            <span className="font-normal text-slate-400">
+                              on {msg.match_id} &middot; {msg.moderation_status}
+                            </span>
+                          </p>
+                          <p className="text-slate-300">{msg.body}</p>
+                          {msg.moderation_reason && (
+                            <p className="text-[11px] text-rose-300">{msg.moderation_reason}</p>
+                          )}
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleModerate(msg.match_id, msg.id, "approved")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-200 cursor-pointer"
+                          >
+                            <Check className="h-3 w-3" /> Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleModerate(msg.match_id, msg.id, "rejected")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-1.5 text-rose-200 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" /> Reject
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                );
+              })()}
+              {queue && queue.total > queue.page_size && (
+                <div className="flex items-center justify-between pt-2 text-xs text-slate-400 tabular-nums">
+                  <span>
+                    Page {queue.page} of {Math.max(1, Math.ceil(queue.total / queue.page_size))}
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={queue.page <= 1 || queueLoading}
+                      onClick={() => setQueuePage((prev) => Math.max(1, prev - 1))}
+                      className="rounded-lg border border-kb-blue-soft/20 px-3 py-1 text-kb-blue-soft hover:text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!queue.has_more || queueLoading}
+                      onClick={() => setQueuePage((prev) => prev + 1)}
+                      className="rounded-lg border border-kb-blue-soft/20 px-3 py-1 text-kb-blue-soft hover:text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>

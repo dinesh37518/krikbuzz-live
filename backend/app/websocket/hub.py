@@ -101,10 +101,10 @@ class LiveEventHub:
             if self._listener_task is not None and not self._listener_task.done():
                 return
             self._stop_event = asyncio.Event()
-            if self._redis_manager.client is None or not self._redis_manager.is_connected:
+            if self._redis_manager.status == "not_configured" and self._redis_manager.client is None:
                 self._redis_subscribed = False
                 logger.info(
-                    "Redis is unavailable; WebSocket hub running in single-instance mode."
+                    "Redis is not configured; WebSocket hub running in single-instance mode."
                 )
                 return
             self._listener_task = asyncio.create_task(
@@ -213,6 +213,10 @@ class LiveEventHub:
             await client.publish(match_channel(match_id), envelope)
             return True
         except (RedisError, OSError, TimeoutError) as exc:
+            self._redis_manager.mark_connection_failed(
+                failed_client=client,
+                reason=type(exc).__name__,
+            )
             logger.warning(
                 "Redis Pub/Sub publish failed for match '%s' (%s); local delivery succeeded.",
                 match_id,
@@ -242,23 +246,33 @@ class LiveEventHub:
         await self.dispatch_local(match_id, parsed)
 
     async def _redis_listener_loop(self) -> None:
-        backoff = 1.0
+        backoff = 2.0
         while not self._stop_event.is_set():
             client = self._redis_manager.client
-            if client is None:
+            if client is None or not self._redis_manager.is_connected:
                 self._redis_subscribed = False
                 try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
-                except asyncio.TimeoutError:
-                    backoff = min(backoff * 2, 5.0)
-                    continue
-                break
+                    connected = await self._redis_manager.ensure_connected()
+                except Exception as exc:
+                    logger.warning(
+                        "Redis reconnect check failed in WS hub (%s).",
+                        type(exc).__name__,
+                    )
+                    connected = False
+                if not connected or self._redis_manager.client is None:
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                    except asyncio.TimeoutError:
+                        backoff = min(backoff * 2, 15.0)
+                        continue
+                    break
+                client = self._redis_manager.client
 
             pubsub = client.pubsub()
             try:
                 await pubsub.psubscribe(CHANNEL_PATTERN)
                 self._redis_subscribed = True
-                backoff = 1.0
+                backoff = 2.0
                 logger.info("Subscribed to Redis Pub/Sub pattern '%s'.", CHANNEL_PATTERN)
 
                 while not self._stop_event.is_set():
@@ -272,6 +286,10 @@ class LiveEventHub:
                 raise
             except (RedisError, OSError, TimeoutError) as exc:
                 self._redis_subscribed = False
+                self._redis_manager.mark_connection_failed(
+                    failed_client=client,
+                    reason=type(exc).__name__,
+                )
                 logger.warning(
                     "Redis Pub/Sub listener error (%s); retrying in %.1fs.",
                     type(exc).__name__,
@@ -280,7 +298,7 @@ class LiveEventHub:
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
                 except asyncio.TimeoutError:
-                    backoff = min(backoff * 2, 5.0)
+                    backoff = min(backoff * 2, 15.0)
             finally:
                 self._redis_subscribed = False
                 try:

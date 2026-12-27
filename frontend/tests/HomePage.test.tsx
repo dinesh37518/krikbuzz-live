@@ -1,27 +1,8 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { isSafeMatchRedirect } from "../src/services/api";
-
-const DEMO_MATCH = {
-  id: "demo",
-  competition_name: "Krikbuzz Demo Series",
-  venue: "Krikbuzz Digital Arena",
-  home_team: { id: "t1", name: "Krikbuzz Strikers", short_name: "KBS", logo_url: null },
-  away_team: { id: "t2", name: "Neon Titans", short_name: "NTC", logo_url: null },
-  batting_team: { id: "t1", name: "Krikbuzz Strikers", short_name: "KBS", logo_url: null },
-  match_status: "live",
-  current_innings: 1,
-  score: 12,
-  wickets: 1,
-  legal_balls: 3,
-  extras: 0,
-  extras_breakdown: { wide: 0, no_ball: 0, bye: 0, leg_bye: 0, penalty: 0, other: 0, total: 0 },
-  overs: "0.3",
-  run_rate: 24.0,
-  scheduled_at: "2026-12-22T12:00:00Z",
-};
 
 describe("Krikbuzz Live landing page and auth redirects", () => {
   afterEach(() => {
@@ -30,29 +11,36 @@ describe("Krikbuzz Live landing page and auth redirects", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders brand identity, live match card, and backend status", async () => {
+  it("renders brand identity and hides public demo simulator and technical status indicators", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/health")) {
+      if (url.includes("/api/global/matches")) {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              status: "ok",
-              service: "Krikbuzz Live API",
-              environment: "development",
-              database: "connected",
-              redis: "not_configured",
+              provider_status: {
+                provider: "cricketdata",
+                is_configured: false,
+                status: "not_configured",
+                attribution: "Data powered by CricketData.org",
+                last_live_sync_at: null,
+                last_fixture_sync_at: null,
+                last_completed_sync_at: null,
+                hits_today: null,
+                hits_limit: null,
+                error_category: null,
+                cached_match_count: 0,
+                retry_after_seconds: null,
+                persistence_mode: "memory",
+              },
+              tournaments: [],
+              total: 0,
+              page: 1,
+              page_size: 24,
+              matches: [],
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           ),
-        );
-      }
-      if (url.endsWith("/api/matches")) {
-        return Promise.resolve(
-          new Response(JSON.stringify([DEMO_MATCH]), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
         );
       }
       return Promise.reject(new Error(`Unexpected URL: ${url}`));
@@ -63,34 +51,33 @@ describe("Krikbuzz Live landing page and auth redirects", () => {
     expect(screen.getByRole("heading", { name: /krikbuzz live/i })).toBeInTheDocument();
     expect(screen.getAllByText("Feel the Cricket. Live the Moment.").length).toBeGreaterThan(0);
 
-    await waitFor(() => {
-      expect(screen.getByTestId("backend-status")).toHaveTextContent("Reachable (development)");
-    });
-    expect(screen.getByTestId("database-status")).toHaveTextContent("Connected");
+    // Phase 10.8 & 10.9: No technical status cards, no public demo simulator, no backend env instructions.
+    expect(screen.queryByTestId("backend-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("database-status")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Backend API/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Reachable \(/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/DEMO \/ SIMULATOR/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Interactive Demo Match Centre/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Jump to Demo Simulator/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Krikbuzz Strikers/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/CRICKET_DATA_API_KEY/i)).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByText("Krikbuzz Strikers")).toBeInTheDocument();
-      expect(screen.getByText("12/1")).toBeInTheDocument();
+      expect(screen.getByText(/Live cricket matches are temporarily unavailable right now/i)).toBeInTheDocument();
     });
-
-    // Clicking match while unauthenticated redirects to login preserving match ID
-    fireEvent.click(screen.getByRole("button", { name: /krikbuzz strikers/i }));
-    await waitFor(() => {
-      expect(window.location.pathname).toBe("/login");
-      expect(window.location.search).toBe("?redirect=%2Fmatches%2Fdemo");
-    });
+    expect(screen.getByText(/All times in IST \(Asia\/Kolkata\)/i)).toBeInTheDocument();
   });
 
-  it("reports offline status honestly when backend cannot be reached", async () => {
+  it("shows friendly error message when global feed cannot be reached without exposing DB diagnostics", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network error"));
 
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("backend-status")).toHaveTextContent("Offline");
+      expect(screen.getByText("Unable to reach global cricket feed.")).toBeInTheDocument();
     });
-    expect(screen.getByTestId("database-status")).toHaveTextContent("Unavailable");
-    expect(screen.getByText("Unable to load live matches right now.")).toBeInTheDocument();
+    expect(screen.queryByTestId("backend-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("database-status")).not.toBeInTheDocument();
   });
 
   it("validates relative match redirect targets against open redirects", () => {
@@ -99,5 +86,54 @@ describe("Krikbuzz Live landing page and auth redirects", () => {
     expect(isSafeMatchRedirect("https://evil.example/matches/demo")).toBeNull();
     expect(isSafeMatchRedirect("//evil.example/matches/demo")).toBeNull();
     expect(isSafeMatchRedirect("/other")).toBeNull();
+  });
+
+  it("keeps public Home free of Database disconnected diagnostics", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/global/matches")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider_status: {
+                provider: "cricketdata",
+                is_configured: false,
+                status: "not_configured",
+                attribution: "Data powered by CricketData.org",
+                last_live_sync_at: null,
+                last_fixture_sync_at: null,
+                last_completed_sync_at: null,
+                hits_today: null,
+                hits_limit: null,
+                error_category: null,
+                cached_match_count: 0,
+                retry_after_seconds: null,
+                persistence_mode: "memory",
+              },
+              tournaments: [],
+              total: 0,
+              page: 1,
+              page_size: 24,
+              matches: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Live cricket matches are temporarily unavailable right now/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("database-status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+    expect(screen.queryByText(/No demo matches/i)).not.toBeInTheDocument();
   });
 });

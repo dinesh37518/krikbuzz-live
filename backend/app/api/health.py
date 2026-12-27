@@ -30,11 +30,14 @@ class ReadinessResponse(BaseModel):
 class HealthResponse(BaseModel):
     """Response payload for GET /api/v1/health."""
 
-    status: Literal["ok"]
+    status: Literal["ok", "degraded"]
     service: str
     environment: str
     database: DatabaseStatus
     redis: RedisStatus
+
+
+_UNHEALTHY_REDIS_STATES = frozenset({"unavailable", "degraded", "disconnected", "reconnecting"})
 
 
 def _resolve_database_status() -> DatabaseStatus:
@@ -66,10 +69,10 @@ def readiness_check(response: Response) -> ReadinessResponse:
     """Verify PostgreSQL connectivity for service readiness without exposing secrets."""
     settings = get_settings()
     if settings.is_database_configured:
-        if database_manager.engine is None:
-            database_manager.initialize(settings)
-        else:
+        if database_manager.is_connected:
             database_manager.ping()
+        else:
+            database_manager.recover(settings)
 
     db_status = _resolve_database_status()
     redis_status = _resolve_redis_status()
@@ -82,12 +85,17 @@ def readiness_check(response: Response) -> ReadinessResponse:
 
 @router.get("/health", response_model=HealthResponse)
 def health_check() -> HealthResponse:
-    """Return API liveness metadata without claiming unverified connectivity."""
+    """Return honest API health reflecting actual configured dependency status."""
     settings = get_settings()
+    db_status = _resolve_database_status()
+    redis_status = _resolve_redis_status()
+    db_healthy = not settings.is_database_configured or db_status == "connected"
+    redis_healthy = not settings.is_redis_configured or redis_status not in _UNHEALTHY_REDIS_STATES
+    overall: Literal["ok", "degraded"] = "ok" if (db_healthy and redis_healthy) else "degraded"
     return HealthResponse(
-        status="ok",
+        status=overall,
         service=settings.app_name,
         environment=settings.app_env,
-        database=_resolve_database_status(),
-        redis=_resolve_redis_status(),
+        database=db_status,
+        redis=redis_status,
     )

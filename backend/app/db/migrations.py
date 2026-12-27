@@ -72,9 +72,37 @@ def discover_sql_scripts(directory: Path) -> list[SqlScript]:
     return scripts
 
 
+def _exec_raw_sql(connection, sql: str) -> None:
+    """Execute multi-statement SQL without psycopg2 '%' bind-parameter interpolation.
+
+    psycopg2 treats literal '%' (e.g. inside PL/pgSQL RAISE EXCEPTION) as printf
+    placeholders when SQLAlchemy passes an empty parameter mapping to exec_driver_sql.
+    Using the raw DBAPI cursor with no params argument bypasses interpolation safely.
+    """
+    dialect_name = getattr(getattr(connection, "dialect", None), "name", None)
+    if dialect_name == "postgresql":
+        raw_conn = connection.connection.driver_connection
+        cursor = raw_conn.cursor()
+        try:
+            cursor.execute(sql)
+        finally:
+            cursor.close()
+        return
+    connection.exec_driver_sql(sql)
+
+
+def _db_error_types(engine: Engine) -> tuple[type[BaseException], ...]:
+    """Return SQLAlchemyError plus the active DBAPI base Error (needed for raw cursor calls)."""
+    dbapi = getattr(getattr(engine, "dialect", None), "dbapi", None)
+    err = getattr(dbapi, "Error", None)
+    if isinstance(err, type) and issubclass(err, BaseException):
+        return (SQLAlchemyError, err)
+    return (SQLAlchemyError,)
+
+
 def _ensure_history_table(engine: Engine) -> None:
     with engine.begin() as connection:
-        connection.exec_driver_sql(CREATE_HISTORY_TABLE_SQL)
+        _exec_raw_sql(connection, CREATE_HISTORY_TABLE_SQL)
 
 
 def get_applied_migrations(engine: Engine) -> dict[str, str]:
@@ -87,47 +115,69 @@ def get_applied_migrations(engine: Engine) -> dict[str, str]:
     return {row[0]: row[1] for row in rows}
 
 
+_MIGRATION_ADVISORY_LOCK_ID = 72491021
+
+
 def apply_migrations(
     engine: Engine,
     migrations_dir: Path = DEFAULT_MIGRATIONS_DIR,
 ) -> list[str]:
-    """Apply pending SQL migrations in version order and track them atomically.
+    """Apply pending SQL migrations in version order with advisory-lock concurrency safety.
 
     Raises MigrationError if an applied migration file changed or any script fails.
     """
-    scripts = discover_sql_scripts(migrations_dir)
-    applied = get_applied_migrations(engine)
-    newly_applied: list[str] = []
+    is_pg = getattr(getattr(engine, "dialect", None), "name", None) == "postgresql"
+    db_errors = _db_error_types(engine)
+    lock_conn = None
+    if is_pg:
+        lock_conn = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+        lock_conn.execute(
+            text("SELECT pg_advisory_lock(:lock_id)"),
+            {"lock_id": _MIGRATION_ADVISORY_LOCK_ID},
+        )
+    try:
+        scripts = discover_sql_scripts(migrations_dir)
+        applied = get_applied_migrations(engine)
+        newly_applied: list[str] = []
 
-    for script in scripts:
-        existing_checksum = applied.get(script.version)
-        if existing_checksum is not None:
-            if existing_checksum != script.checksum:
+        for script in scripts:
+            existing_checksum = applied.get(script.version)
+            if existing_checksum is not None:
+                if existing_checksum != script.checksum:
+                    raise MigrationError(
+                        f"Checksum mismatch for already-applied migration '{script.version}'. "
+                        "Create a new forward migration instead of editing applied files."
+                    )
+                continue
+
+            try:
+                with engine.begin() as connection:
+                    _exec_raw_sql(connection, script.sql)
+                    connection.execute(
+                        text(
+                            "INSERT INTO public.schema_migrations (version, checksum) "
+                            "VALUES (:version, :checksum)"
+                        ),
+                        {"version": script.version, "checksum": script.checksum},
+                    )
+            except db_errors as exc:
                 raise MigrationError(
-                    f"Checksum mismatch for already-applied migration '{script.version}'. "
-                    "Create a new forward migration instead of editing applied files."
+                    f"Migration '{script.version}' failed ({type(exc).__name__}); "
+                    "transaction was rolled back."
+                ) from exc
+
+            newly_applied.append(script.version)
+
+        return newly_applied
+    finally:
+        if lock_conn is not None:
+            try:
+                lock_conn.execute(
+                    text("SELECT pg_advisory_unlock(:lock_id)"),
+                    {"lock_id": _MIGRATION_ADVISORY_LOCK_ID},
                 )
-            continue
-
-        try:
-            with engine.begin() as connection:
-                connection.exec_driver_sql(script.sql)
-                connection.execute(
-                    text(
-                        "INSERT INTO public.schema_migrations (version, checksum) "
-                        "VALUES (:version, :checksum)"
-                    ),
-                    {"version": script.version, "checksum": script.checksum},
-                )
-        except SQLAlchemyError as exc:
-            raise MigrationError(
-                f"Migration '{script.version}' failed ({type(exc).__name__}); "
-                "transaction was rolled back."
-            ) from exc
-
-        newly_applied.append(script.version)
-
-    return newly_applied
+            finally:
+                lock_conn.close()
 
 
 def apply_seeds(
@@ -138,11 +188,12 @@ def apply_seeds(
     scripts = discover_sql_scripts(seed_dir)
     executed: list[str] = []
 
+    db_errors = _db_error_types(engine)
     for script in scripts:
         try:
             with engine.begin() as connection:
-                connection.exec_driver_sql(script.sql)
-        except SQLAlchemyError as exc:
+                _exec_raw_sql(connection, script.sql)
+        except db_errors as exc:
             raise MigrationError(
                 f"Seed script '{script.version}' failed ({type(exc).__name__}); "
                 "transaction was rolled back."

@@ -1,6 +1,9 @@
-"""Predictions, leaderboard, fan chat moderation, and admin overview endpoints."""
+"""Predictions, leaderboard, fail-closed fan chat moderation, and admin overview endpoints."""
 
+import asyncio
 import logging
+import time
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -8,7 +11,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.dependencies import require_admin, require_authenticated_user
+from app.api.dependencies import (
+    get_optional_authenticated_user,
+    require_admin,
+    require_authenticated_user,
+    require_authenticated_user_detached,
+)
 from app.core.config import get_settings
 from app.core.redis import redis_manager
 from app.db.session import DatabaseUnavailableError, database_manager, get_db
@@ -25,13 +33,17 @@ from app.schemas.engagement import (
     CreatePredictionRequest,
     LeaderboardResponse,
     ModerateChatRequest,
+    ModerationQueueResponse,
     PredictionListResponse,
     PredictionResponse,
 )
+from app.services.ai_match import RateLimiterUnavailableError
 from app.services.chat import (
     ChatMessageNotFoundError,
     chat_rate_limiter,
+    ensure_chat_match_exists,
     list_chat_messages,
+    list_moderation_queue,
     moderate_chat_message,
     persist_chat_message,
     to_chat_message_response,
@@ -57,7 +69,7 @@ router = APIRouter()
 @router.get(
     "/matches/{match_id}/predictions",
     response_model=PredictionListResponse,
-    summary="List the current user's over predictions for a match",
+    summary="List the current user's bucket predictions for a match",
     tags=["predictions"],
 )
 def read_my_predictions(
@@ -65,7 +77,7 @@ def read_my_predictions(
     current_user: User = Depends(require_authenticated_user),
     db: Session = Depends(get_db),
 ) -> PredictionListResponse:
-    """Return the authenticated user's predictions and the currently open over."""
+    """Return the authenticated user's predictions and the next open 1-based over."""
     try:
         return list_user_predictions(db, match_id, current_user.id)
     except MatchNotFoundError as exc:
@@ -82,10 +94,11 @@ def read_my_predictions(
     "/matches/{match_id}/predictions",
     response_model=PredictionResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Submit a run prediction for an upcoming over",
+    summary="Submit a bucket prediction {'innings':1,'over':2,'bucket':'6-10'}",
     tags=["predictions"],
     responses={
         status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Duplicate or closed prediction window."},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid bucket or legacy payload rejected."},
     },
 )
 def submit_prediction(
@@ -94,19 +107,25 @@ def submit_prediction(
     current_user: User = Depends(require_authenticated_user),
     db: Session = Depends(get_db),
 ) -> PredictionResponse:
-    """Persist one over prediction if the target over has not started."""
+    """Persist one bucket prediction if the target over has not started."""
     try:
         return create_prediction(
             db,
             match_id,
             current_user.id,
-            predicted_runs=payload.predicted_runs,
-            target_over_number=payload.target_over_number,
+            innings=payload.innings,
+            over=payload.over,
+            bucket=payload.bucket,
         )
     except MatchNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match not found.") from exc
     except (PredictionClosedError, DuplicatePredictionError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except (DatabaseUnavailableError, SQLAlchemyError) as exc:
         db.rollback()
         logger.warning("Failed to create prediction: %s", type(exc).__name__)
@@ -127,7 +146,7 @@ def read_match_leaderboard(
     limit: int = Query(default=25, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> LeaderboardResponse:
-    """Return server-aggregated prediction rankings for a specific match."""
+    """Return server-aggregated prediction rankings for a specific match (10/3/0)."""
     try:
         return get_leaderboard(db, match_id=match_id, limit=limit)
     except MatchNotFoundError as exc:
@@ -150,7 +169,7 @@ def read_global_leaderboard(
     limit: int = Query(default=25, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> LeaderboardResponse:
-    """Return server-aggregated global prediction rankings."""
+    """Return server-aggregated global prediction rankings (10/3/0)."""
     try:
         return get_leaderboard(db, match_id=None, limit=limit)
     except (DatabaseUnavailableError, SQLAlchemyError) as exc:
@@ -164,23 +183,39 @@ def read_global_leaderboard(
 @router.get(
     "/matches/{match_id}/chat",
     response_model=ChatHistoryResponse,
-    summary="Get recent moderated fan chat messages",
+    summary="Get match chat history with monotonic cursor pagination and removal tombstones",
     tags=["chat"],
 )
 def read_match_chat(
     match_id: str = Path(..., min_length=1, max_length=100),
     limit: int = Query(default=50, ge=1, le=200),
-    current_user: User = Depends(require_authenticated_user),
+    after_seq: int | None = Query(default=None, ge=0),
+    before_seq: int | None = Query(default=None, ge=1),
+    after_mod_rev: int | None = Query(default=None, ge=0),
+    current_user: User | None = Depends(get_optional_authenticated_user),
     db: Session = Depends(get_db),
 ) -> ChatHistoryResponse:
-    """Return approved chat messages for fans, or full moderation history for admins."""
+    """Return approved messages publicly (plus UUID-only removal tombstones on catch-up)."""
+    if after_seq is not None and before_seq is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Provide either after_seq or before_seq, not both.",
+        )
     try:
         return list_chat_messages(
             db,
             match_id,
             limit=limit,
-            include_moderated=(current_user.role == "admin"),
+            include_moderated=(current_user is not None and current_user.role == "admin"),
+            after_seq=after_seq,
+            before_seq=before_seq,
+            after_mod_rev=after_mod_rev,
         )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except MatchNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match not found.") from exc
     except (DatabaseUnavailableError, SQLAlchemyError) as exc:
@@ -191,29 +226,94 @@ def read_match_chat(
         ) from exc
 
 
+def _check_chat_match_exists_sync(match_id: str) -> None:
+    with database_manager.create_session() as db:
+        ensure_chat_match_exists(db, match_id)
+
+
+def _persist_chat_message_sync(
+    *,
+    match_id: str,
+    user: User,
+    body: str,
+    moderation_status: str,
+    moderation_reason: str | None,
+) -> ChatMessageResponse:
+    with database_manager.create_session() as db:
+        try:
+            return persist_chat_message(
+                db,
+                match_id=match_id,
+                user=user,
+                body=body,
+                moderation_status=moderation_status,
+                moderation_reason=moderation_reason,
+            )
+        except Exception:
+            db.rollback()
+            raise
+
+
 @router.post(
     "/matches/{match_id}/chat",
     response_model=ChatMessageResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Post a moderated fan chat message",
+    summary="Post a fan chat message (201 approved, 422 rejected, 503 held for review)",
     tags=["chat"],
+    responses={
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "model": ErrorResponse,
+            "description": "Message rejected by content moderation or invalid input.",
+        },
+        status.HTTP_429_TOO_MANY_REQUESTS: {
+            "model": ErrorResponse,
+            "description": "Per-user chat rate limit exceeded.",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorResponse,
+            "description": "Automated moderation unavailable; message quarantined for admin review.",
+        },
+    },
 )
 async def post_match_chat(
     payload: CreateChatMessageRequest,
     match_id: str = Path(..., min_length=1, max_length=100),
-    current_user: User = Depends(require_authenticated_user),
-    db: Session = Depends(get_db),
+    current_user: User = Depends(require_authenticated_user_detached),
 ) -> ChatMessageResponse:
-    """Rate-limit, moderate, persist, and broadcast an approved chat message."""
+    """Rate-limit, moderate (fail-closed), persist, and broadcast approved chat only."""
+    try:
+        await asyncio.to_thread(_check_chat_match_exists_sync, match_id)
+    except MatchNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match not found.") from exc
+    except (DatabaseUnavailableError, SQLAlchemyError) as exc:
+        logger.warning("Failed to verify chat match existence: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is unavailable.",
+        ) from exc
+
     settings = get_settings()
-    allowed = await chat_rate_limiter.allow(
-        current_user.id,
-        settings.chat_rate_limit_per_minute,
-    )
+    try:
+        allowed, retry_after_seconds = await chat_rate_limiter.check_limit(
+            current_user.id,
+            settings.chat_rate_limit_max_messages,
+            window_seconds=settings.chat_rate_limit_window_seconds,
+        )
+    except RateLimiterUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Chat rate limiting is temporarily unavailable. Please try again shortly.",
+        ) from exc
     if not allowed:
+        retry_after = max(1, retry_after_seconds)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Slow down — you are sending messages too quickly.",
+            detail=(
+                f"Rate limit exceeded — maximum {settings.chat_rate_limit_max_messages} "
+                f"messages per {settings.chat_rate_limit_window_seconds} seconds. "
+                f"Try again in {retry_after}s."
+            ),
+            headers={"Retry-After": str(retry_after)},
         )
 
     mod_status, mod_reason = await moderate_chat_message(
@@ -223,8 +323,8 @@ async def post_match_chat(
     )
 
     try:
-        msg_resp = persist_chat_message(
-            db,
+        msg_resp = await asyncio.to_thread(
+            _persist_chat_message_sync,
             match_id=match_id,
             user=current_user,
             body=payload.body,
@@ -234,46 +334,57 @@ async def post_match_chat(
     except MatchNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match not found.") from exc
     except (DatabaseUnavailableError, SQLAlchemyError) as exc:
-        db.rollback()
         logger.warning("Failed to persist chat message: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database is unavailable.",
         ) from exc
 
-    # Broadcast strictly after persistence, and only when approved.
-    if msg_resp.moderation_status == "approved":
-        await live_event_hub.publish_event(
-            match_id,
-            {
-                "type": "chat",
-                "match_id": match_id,
-                "message": msg_resp.model_dump(mode="json"),
-            },
+    if msg_resp.moderation_status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Message violates live chat guidelines.",
         )
 
+    if msg_resp.moderation_status == "pending_review":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Automated chat moderation is temporarily unavailable. Your message has been held for review.",
+        )
+
+    # Only approved messages are broadcast, strictly after database commit.
+    await live_event_hub.publish_event(
+        match_id,
+        {
+            "type": "chat",
+            "event_id": f"chat:{msg_resp.id}:approved",
+            "match_id": match_id,
+            "message": msg_resp.model_dump(mode="json"),
+        },
+    )
     return msg_resp
 
 
 @router.patch(
     "/matches/{match_id}/chat/{message_id}",
     response_model=ChatMessageResponse,
-    summary="Moderate a fan chat message (admin only)",
+    summary="Review and moderate a fan chat message (admin only, audited)",
     tags=["admin", "chat"],
 )
 async def moderate_existing_chat_message(
     payload: ModerateChatRequest,
     match_id: str = Path(..., min_length=1, max_length=100),
     message_id: UUID = Path(...),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> ChatMessageResponse:
-    """Allow an admin to remove or approve a chat message and notify live subscribers."""
+    """Allow an admin to approve, reject, or remove a message with server-side auditing."""
     try:
         updated = update_chat_moderation(
             db,
             match_id=match_id,
             message_id=message_id,
+            reviewer_id=admin.id,
             moderation_status=payload.moderation_status,
             moderation_reason=payload.moderation_reason,
         )
@@ -290,25 +401,62 @@ async def moderate_existing_chat_message(
             detail="Database is unavailable.",
         ) from exc
 
-    if updated.moderation_status == "removed":
-        await live_event_hub.publish_event(
-            match_id,
-            {
-                "type": "chat_removed",
-                "match_id": match_id,
-                "message_id": str(updated.id),
-            },
-        )
+    transition_ts = int(time.time() * 1000)
+    if updated.moderation_status in {"rejected", "removed"}:
+        removed_event: dict[str, object] = {
+            "type": "chat_removed",
+            "event_id": f"chat_removed:{updated.id}:{transition_ts}",
+            "match_id": match_id,
+            "message_id": str(updated.id),
+        }
+        if updated.moderation_rev is not None:
+            removed_event["moderation_rev"] = updated.moderation_rev
+        await live_event_hub.publish_event(match_id, removed_event)
     else:
         await live_event_hub.publish_event(
             match_id,
             {
                 "type": "chat",
+                "event_id": f"chat:{updated.id}:approved:{transition_ts}",
                 "match_id": match_id,
                 "message": updated.model_dump(mode="json"),
             },
         )
     return updated
+
+
+@router.get(
+    "/admin/moderation/queue",
+    response_model=ModerationQueueResponse,
+    summary="Paginated admin moderation queue prioritizing pending_review (admin only)",
+    tags=["admin", "chat"],
+)
+def read_admin_moderation_queue(
+    status_filter: Literal["all", "pending_review", "flagged", "rejected", "removed", "approved"] = Query(
+        default="all",
+        alias="status",
+    ),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    match_id: str | None = Query(default=None, min_length=1, max_length=100),
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> ModerationQueueResponse:
+    """Return a paginated, deterministically ordered moderation queue for admins only."""
+    try:
+        return list_moderation_queue(
+            db,
+            status_filter=status_filter,
+            page=page,
+            page_size=page_size,
+            match_id=match_id,
+        )
+    except (DatabaseUnavailableError, SQLAlchemyError) as exc:
+        logger.warning("Failed to load moderation queue: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is unavailable.",
+        ) from exc
 
 
 @router.get(
@@ -321,22 +469,14 @@ def read_admin_overview(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AdminOverviewResponse:
-    """Return safe readiness flags, counts, and recent moderated chat messages."""
+    """Return safe readiness flags, counts, and prioritized first page of moderation queue."""
     settings = get_settings()
     try:
         total_matches = int(db.scalar(select(func.count(Match.id))) or 0)
         total_users = int(db.scalar(select(func.count(User.id))) or 0)
         total_predictions = int(db.scalar(select(func.count(Prediction.id))) or 0)
         total_chat = int(db.scalar(select(func.count(ChatMessage.id))) or 0)
-        flagged = list(
-            db.scalars(
-                select(ChatMessage)
-                .options(joinedload(ChatMessage.user))
-                .where(ChatMessage.moderation_status.in_(["flagged", "removed"]))
-                .order_by(ChatMessage.created_at.desc())
-                .limit(25)
-            ).all()
-        )
+        queue = list_moderation_queue(db, status_filter="all", page=1, page_size=50)
     except (DatabaseUnavailableError, SQLAlchemyError) as exc:
         logger.warning("Failed to load admin overview: %s", type(exc).__name__)
         raise HTTPException(
@@ -354,7 +494,7 @@ def read_admin_overview(
         total_users=total_users,
         total_predictions=total_predictions,
         total_chat_messages=total_chat,
-        flagged_or_removed_messages=[
-            to_chat_message_response(msg, msg.user) for msg in flagged
-        ],
+        pending_review_count=queue.pending_review_count,
+        moderation_queue_total=queue.total,
+        flagged_or_removed_messages=queue.items,
     )

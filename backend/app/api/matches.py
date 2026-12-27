@@ -16,6 +16,8 @@ from app.schemas.match import (
     AskMatchResponse,
     BallHistoryResponse,
     CommentaryHistoryResponse,
+    InningsHighlightItem,
+    InningsSummaryResponse,
     MatchDetailResponse,
     MatchSummaryResponse,
     SimulateRequest,
@@ -27,6 +29,11 @@ from app.services.ai_match import (
     build_match_context,
 )
 from app.services.gemini import GeminiError, gemini_client
+from app.services.innings_summary import (
+    InningsNotFoundError,
+    generate_innings_summary,
+    get_innings_summary,
+)
 from app.services.matches import (
     MatchNotFoundError,
     get_match_balls,
@@ -65,7 +72,7 @@ router = APIRouter()
 def get_public_matches(db: Session = Depends(get_db)) -> list[MatchSummaryResponse]:
     """Return persisted public match summaries derived from ball records."""
     try:
-        return list_public_matches(db)
+        return list_public_matches(db, include_demo=get_settings().simulator_enabled)
     except DatabaseUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -289,10 +296,15 @@ async def simulate_demo_match(
                 scored.match_id,
                 {
                     "type": "prediction_scored",
+                    "event_id": (
+                        f"prediction_scored:{scored.match_id}:"
+                        f"{scored.innings_number}:{scored.target_over_number}"
+                    ),
                     "match_id": scored.match_id,
-                    "innings_number": scored.innings_number,
-                    "target_over_number": scored.target_over_number,
+                    "innings": scored.innings_number,
+                    "over": scored.over,
                     "actual_runs": scored.actual_runs,
+                    "actual_bucket": scored.actual_bucket,
                     "scored_count": scored.scored_count,
                 },
             )
@@ -452,3 +464,97 @@ async def ask_the_match(
         ) from exc
 
     return AskMatchResponse(answer=answer)
+
+
+def _to_innings_summary_response(row) -> InningsSummaryResponse:
+    return InningsSummaryResponse(
+        id=row.id,
+        match_id=row.match_id,
+        innings_id=row.innings_id,
+        innings_number=row.innings_number,
+        source_sequence_boundary=row.source_sequence_boundary,
+        final_score=row.final_score,
+        final_wickets=row.final_wickets,
+        final_overs=row.final_overs,
+        overview_text=row.overview_text,
+        highlights=[
+            InningsHighlightItem(**item)
+            for item in (row.highlights_json or [])
+        ],
+        status=row.status,
+        model_name=row.model_name,
+        error_category=row.error_category,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get(
+    "/matches/{match_id}/innings/{innings_number}/summary",
+    response_model=InningsSummaryResponse,
+    summary="Get persisted grounded AI innings summary (Bonus G2)",
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "Match, innings, or summary not found.",
+        },
+    },
+)
+def read_innings_summary(
+    match_id: str = Path(..., min_length=1, max_length=100),
+    innings_number: int = Path(..., ge=1, le=4),
+    db: Session = Depends(get_db),
+) -> InningsSummaryResponse:
+    """Return the latest persisted innings summary with three evidence-supported highlights."""
+    try:
+        row = get_innings_summary(db, match_id, innings_number)
+    except (MatchNotFoundError, InningsNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Innings summary has not been generated yet.",
+        )
+    return _to_innings_summary_response(row)
+
+
+@router.post(
+    "/matches/{match_id}/innings/{innings_number}/summary",
+    response_model=InningsSummaryResponse,
+    summary="Generate and persist a grounded innings summary (Bonus G2, idempotent)",
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "model": ErrorResponse,
+            "description": "Authentication required.",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "Match or innings not found.",
+        },
+    },
+)
+async def create_or_refresh_innings_summary(
+    match_id: str = Path(..., min_length=1, max_length=100),
+    innings_number: int = Path(..., ge=1, le=4),
+    _current_user: User = Depends(require_authenticated_user),
+    db: Session = Depends(get_db),
+) -> InningsSummaryResponse:
+    """Idempotently compute three evidence-supported highlights for the requested innings."""
+    settings = get_settings()
+    try:
+        row = await generate_innings_summary(
+            db,
+            match_id,
+            innings_number,
+            client=gemini_client,
+            settings=settings,
+        )
+    except (MatchNotFoundError, InningsNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    return _to_innings_summary_response(row)

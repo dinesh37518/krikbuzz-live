@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Lock, Mail, User as UserIcon } from "lucide-react";
+import { Eye, EyeOff, Lock, Mail, User as UserIcon } from "lucide-react";
+import { BrandLogo } from "../components/BrandLogo";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, isSafeMatchRedirect } from "../services/api";
 
@@ -15,6 +16,7 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +50,10 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
   return (
     <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-md flex-col justify-center px-4 py-12">
       <section className="glass-panel rounded-3xl p-7 sm:p-9">
-        <div className="space-y-2 text-center">
+        <div className="space-y-3 text-center">
+          <div className="flex justify-center">
+            <BrandLogo variant="full" size="md" className="items-center" />
+          </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             {isSignup ? "Create your fan account" : "Welcome back"}
           </h1>
@@ -69,6 +74,8 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
                   aria-hidden="true"
                 />
                 <input
+                  id="auth-display-name"
+                  name="display_name"
                   type="text"
                   required
                   minLength={2}
@@ -76,6 +83,7 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Cricket Fan"
+                  autoComplete="name"
                   className="glass-input w-full rounded-xl py-2.5 pr-3.5 pl-10 text-sm"
                 />
               </div>
@@ -90,6 +98,8 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
                 aria-hidden="true"
               />
               <input
+                id="auth-email"
+                name="email"
                 type="email"
                 required
                 value={email}
@@ -109,15 +119,30 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
                 aria-hidden="true"
               />
               <input
-                type="password"
+                id="auth-password"
+                name="password"
+                type={showPassword ? "text" : "password"}
                 required
                 minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 8 characters"
                 autoComplete={isSignup ? "new-password" : "current-password"}
-                className="glass-input w-full rounded-xl py-2.5 pr-3.5 pl-10 text-sm"
+                className="glass-input w-full rounded-xl py-2.5 pr-10 pl-10 text-sm"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-lg p-1 text-slate-400 transition hover:bg-kb-surface hover:text-white cursor-pointer"
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
             </div>
           </label>
 

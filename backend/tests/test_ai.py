@@ -168,7 +168,7 @@ def test_gemini_client_uses_header_not_query_param_and_masks_key(caplog) -> None
         )
 
     async def _run() -> None:
-        cfg = Settings(_env_file=None, gemini_api_key=FAKE_GEMINI_KEY, gemini_model="gemini-2.5-flash")
+        cfg = Settings(_env_file=None, gemini_api_key=FAKE_GEMINI_KEY, gemini_model="gemini-3.5-flash-lite")
         client = GeminiClient(transport=httpx.MockTransport(handler))
         with caplog.at_level(logging.DEBUG):
             text_out, model = await client.generate_text(
@@ -177,7 +177,7 @@ def test_gemini_client_uses_header_not_query_param_and_masks_key(caplog) -> None
                 settings=cfg,
             )
         assert text_out == "Four runs scored off the first ball."
-        assert model == "gemini-2.5-flash"
+        assert model == "gemini-3.5-flash-lite"
         assert FAKE_GEMINI_KEY not in str(seen_request["url"])
         assert seen_request["header_key"] == FAKE_GEMINI_KEY
         assert FAKE_GEMINI_KEY not in caplog.text
@@ -198,7 +198,7 @@ def test_commentary_persists_broadcasts_after_commit_and_is_idempotent() -> None
 
         async def _gen(**_kwargs):
             events_order.append("gemini_called")
-            return "Aarav Demo hits four runs to move KBS to 4/0.\nExtra line ignored.", "gemini-2.5-flash"
+            return "Aarav Demo hits four runs to move KBS to 4/0.\nExtra line ignored.", "gemini-3.5-flash-lite"
 
         ai_mock.generate_text = AsyncMock(side_effect=_gen)
         cfg = Settings(
@@ -220,6 +220,7 @@ def test_commentary_persists_broadcasts_after_commit_and_is_idempotent() -> None
         ev = sub.queue.get_nowait()
         assert ev == {
             "type": "commentary",
+            "event_id": "commentary:demo:1",
             "match_id": "demo",
             "seq": 1,
             "commentary": "Aarav Demo hits four runs to move KBS to 4/0.",
@@ -234,7 +235,7 @@ def test_commentary_persists_broadcasts_after_commit_and_is_idempotent() -> None
             rows = db.scalars(select(BallCommentary)).all()
             assert len(rows) == 1
             assert rows[0].status == "completed"
-            assert rows[0].model_name == "gemini-2.5-flash"
+            assert rows[0].model_name == "gemini-3.5-flash-lite"
             assert rows[0].attempts == 1
             assert rows[0].error_category is None
 
@@ -358,7 +359,7 @@ def test_commentary_history_endpoint_ordering_and_validation() -> None:
                     sequence_number=1,
                     status="completed",
                     commentary="Four runs on the opening delivery.",
-                    model_name="gemini-2.5-flash",
+                    model_name="gemini-3.5-flash-lite",
                     attempts=1,
                 ),
             ]
@@ -402,7 +403,7 @@ def test_ask_the_match_grounding_auth_validation_and_error_handling() -> None:
 
     async def _fake_ask(**kwargs):
         captured_prompt["user"] = kwargs["user_prompt"]
-        return "Aarav Demo leads with 5 runs off 2 balls.", "gemini-2.5-flash"
+        return "Aarav Demo leads with 5 runs off 2 balls.", "gemini-3.5-flash-lite"
 
     fake_ai = MagicMock(spec=GeminiClient)
     fake_ai.generate_text = AsyncMock(side_effect=_fake_ask)

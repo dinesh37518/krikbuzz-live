@@ -182,6 +182,9 @@ def test_migration_scripts_discovered_and_structured() -> None:
         "0003_player_tracking_and_simulator",
         "0004_ball_commentary",
         "0005_predictions_and_chat",
+        "0006_prediction_bucket_scoring",
+        "0007_external_cricket_matches",
+        "0008_innings_summaries",
     ]
     assert [s.version for s in seeds] == ["0001_demo_match"]
     assert compute_sha256("a\r\nb\r\n") == compute_sha256("a\nb\n")

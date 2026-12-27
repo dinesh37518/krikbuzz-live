@@ -11,18 +11,36 @@ from dataclasses import dataclass
 import hashlib
 import json
 import logging
+import os
 import secrets
 import time
 from uuid import UUID
 
 from redis.exceptions import RedisError
 
+from app.core.config import Settings, get_settings
 from app.core.redis import RedisManager, redis_manager
 
 logger = logging.getLogger(__name__)
 
 _TICKET_KEY_PREFIX = "krikbuzz:ws-ticket:"
 _MAX_IN_MEMORY_TICKETS = 5000
+
+
+class WsTicketStoreUnavailableError(RuntimeError):
+    """Raised when shared Redis WS ticket storage is required but unavailable."""
+
+
+def _requires_shared_redis_tickets(settings: Settings) -> bool:
+    if not settings.is_redis_configured:
+        return False
+    env_name = settings.app_env.strip().lower()
+    worker_count = 1
+    for env_key in ("WEB_CONCURRENCY", "UVICORN_WORKERS"):
+        raw = os.getenv(env_key, "").strip()
+        if raw.isdigit():
+            worker_count = max(worker_count, int(raw))
+    return env_name in {"production", "prod", "staging"} or worker_count > 1
 
 
 @dataclass(frozen=True)
@@ -66,6 +84,8 @@ class WsTicketStore:
             expires_at=expires_at,
         )
 
+        settings = get_settings()
+        fail_closed = _requires_shared_redis_tickets(settings)
         client = self._redis_manager.client if self._redis_manager.is_connected else None
         if client is not None:
             payload = json.dumps(
@@ -79,10 +99,27 @@ class WsTicketStore:
                 await client.set(f"{_TICKET_KEY_PREFIX}{digest}", payload, ex=ttl_seconds)
                 return raw_ticket
             except (RedisError, OSError, TimeoutError) as exc:
+                self._redis_manager.mark_connection_failed(
+                    failed_client=client,
+                    reason=type(exc).__name__,
+                )
+                if fail_closed:
+                    logger.warning(
+                        "Redis unavailable while issuing WS ticket (%s); failing closed.",
+                        type(exc).__name__,
+                    )
+                    raise WsTicketStoreUnavailableError(
+                        "WebSocket ticket service is temporarily unavailable."
+                    ) from exc
                 logger.warning(
                     "Redis unavailable while issuing WS ticket (%s); using in-memory store.",
                     type(exc).__name__,
                 )
+        elif fail_closed:
+            logger.warning("Shared Redis WS ticket store disconnected; failing closed on issue.")
+            raise WsTicketStoreUnavailableError(
+                "WebSocket ticket service is temporarily unavailable."
+            )
 
         async with self._lock:
             self._prune_expired_locked()
@@ -104,17 +141,34 @@ class WsTicketStore:
             return None
 
         digest = _digest_ticket(raw_ticket.strip())
+        settings = get_settings()
+        fail_closed = _requires_shared_redis_tickets(settings)
         client = self._redis_manager.client if self._redis_manager.is_connected else None
         if client is not None:
             try:
                 raw_payload = await client.getdel(f"{_TICKET_KEY_PREFIX}{digest}")
             except (RedisError, OSError, TimeoutError) as exc:
+                self._redis_manager.mark_connection_failed(
+                    failed_client=client,
+                    reason=type(exc).__name__,
+                )
+                if fail_closed:
+                    logger.warning(
+                        "Redis unavailable while consuming WS ticket (%s); failing closed.",
+                        type(exc).__name__,
+                    )
+                    raise WsTicketStoreUnavailableError(
+                        "WebSocket ticket service is temporarily unavailable."
+                    ) from exc
                 logger.warning(
                     "Redis unavailable while consuming WS ticket (%s); checking memory store.",
                     type(exc).__name__,
                 )
             else:
-                if raw_payload is not None:
+                if raw_payload is None:
+                    if fail_closed:
+                        return None
+                else:
                     try:
                         data = json.loads(raw_payload)
                         bound_match = data.get("match_id")
@@ -128,6 +182,11 @@ class WsTicketStore:
                         )
                     except (ValueError, KeyError, TypeError):
                         return None
+        elif fail_closed:
+            logger.warning("Shared Redis WS ticket store disconnected; failing closed on consume.")
+            raise WsTicketStoreUnavailableError(
+                "WebSocket ticket service is temporarily unavailable."
+            )
 
         async with self._lock:
             self._prune_expired_locked()

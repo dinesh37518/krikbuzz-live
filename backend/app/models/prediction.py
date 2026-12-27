@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM model for over-based run predictions."""
+"""SQLAlchemy ORM model for over-based bucket run predictions."""
 
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
@@ -21,7 +21,7 @@ from app.db.base import Base
 
 
 class Prediction(Base):
-    """Stores one user's predicted run total for a specific innings over."""
+    """Stores one user's run-bucket prediction ('0-5', '6-10', '11+') for an innings over."""
 
     __tablename__ = "predictions"
     __table_args__ = (
@@ -39,8 +39,16 @@ class Prediction(Base):
         ),
         CheckConstraint("target_over_number >= 0", name="chk_predictions_over_non_negative"),
         CheckConstraint(
-            "predicted_runs >= 0 AND predicted_runs <= 60",
+            "predicted_runs IS NULL OR (predicted_runs >= 0 AND predicted_runs <= 60)",
             name="chk_predictions_runs_range",
+        ),
+        CheckConstraint(
+            "predicted_bucket IN ('0-5', '6-10', '11+')",
+            name="chk_predictions_predicted_bucket",
+        ),
+        CheckConstraint(
+            "actual_bucket IS NULL OR actual_bucket IN ('0-5', '6-10', '11+')",
+            name="chk_predictions_actual_bucket",
         ),
         CheckConstraint(
             "actual_runs IS NULL OR actual_runs >= 0",
@@ -54,6 +62,10 @@ class Prediction(Base):
         CheckConstraint(
             "status <> 'scored' OR actual_runs IS NOT NULL",
             name="chk_predictions_scored_actual",
+        ),
+        CheckConstraint(
+            "status <> 'scored' OR actual_bucket IS NOT NULL",
+            name="chk_predictions_scored_bucket",
         ),
         Index(
             "idx_predictions_innings_match_over_status",
@@ -83,8 +95,11 @@ class Prediction(Base):
         nullable=False,
     )
     target_over_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    predicted_runs: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Preserved nullable for backward compatibility with pre-0006 integer rows; new writes store buckets only.
+    predicted_runs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    predicted_bucket: Mapped[str] = mapped_column(Text, nullable=False)
     actual_runs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actual_bucket: Mapped[str | None] = mapped_column(Text, nullable=True)
     points_awarded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
     scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

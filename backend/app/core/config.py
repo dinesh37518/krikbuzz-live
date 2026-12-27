@@ -1,6 +1,8 @@
 """Environment-backed application settings for Krikbuzz Live."""
 
 from functools import lru_cache
+import logging
+import os
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -9,6 +11,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+logger = logging.getLogger(__name__)
 
 
 class AuthConfigurationError(RuntimeError):
@@ -82,7 +85,7 @@ class Settings(BaseSettings):
 
     # Optional Gemini API configuration (Phase 06 — backend only; never expose to frontend)
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = Field(default=8.0, gt=0, le=30.0)
     commentary_enabled: bool = True
     commentary_queue_size: int = Field(default=100, ge=1, le=2000)
@@ -90,6 +93,8 @@ class Settings(BaseSettings):
     commentary_retry_delay_seconds: float = Field(default=0.5, ge=0.05, le=10.0)
     ask_rate_limit_per_minute: int = Field(default=15, ge=1, le=120)
     chat_rate_limit_per_minute: int = Field(default=12, ge=1, le=120)
+    chat_rate_limit_max_messages: int = Field(default=5, ge=1, le=120)
+    chat_rate_limit_window_seconds: int = Field(default=10, ge=1, le=300)
 
     # Demo ball simulator (Phase 04 — targets match id='demo' only)
     simulator_enabled: bool = True
@@ -101,6 +106,35 @@ class Settings(BaseSettings):
     ws_ticket_ttl_seconds: int = Field(default=30, ge=5, le=300)
     ws_client_queue_size: int = Field(default=128, ge=1, le=2048)
     ws_max_connections: int = Field(default=200, ge=1, le=10000)
+    ws_heartbeat_seconds: float = Field(default=25.0, ge=1.0, le=120.0)
+
+    # Global real cricket data provider (CricketData.org default; SportScore optional additive adapter)
+    cricket_data_api_key: SecretStr | None = None
+    cricket_data_provider: Literal["cricketdata", "sportscore"] = "cricketdata"
+    cricket_data_base_url: str = "https://api.cricapi.com/v1"
+    cricket_data_timeout_seconds: float = Field(default=10.0, gt=0, le=30.0)
+    sportscore_base_url: str = "https://sportscore.com"
+    sportscore_user_agent: str = "KrikbuzzLive/1.0"
+    sportscore_timeout_seconds: float = Field(default=10.0, gt=0, le=30.0)
+    cricket_sync_enabled: bool = True
+    cricket_live_sync_interval_seconds: int = Field(default=1800, ge=60, le=86400)
+    cricket_live_refresh_interval_seconds: int = Field(default=60, ge=60, le=3600)
+    # Retained for env/config backwards compatibility; active live refreshes no longer throttle
+    # to these intervals while quota remains safely reservable above cricket_min_reserve_hits.
+    cricket_live_low_quota_interval_seconds: int = Field(default=900, ge=180, le=7200)
+    cricket_live_critical_quota_interval_seconds: int = Field(default=1800, ge=300, le=14400)
+    # Fresh Data First: do not leave unused daily quota idle; hard hits_today < hits_limit
+    # remains enforced atomically in Redis.
+    cricket_min_reserve_hits: int = Field(default=0, ge=0, le=50)
+    cricket_live_fresh_seconds: int = Field(default=150, ge=60, le=1800)
+    cricket_live_delayed_seconds: int = Field(default=360, ge=120, le=3600)
+    cricket_manual_refresh_cooldown_seconds: int = Field(default=120, ge=15, le=3600)
+    cricket_fixture_sync_interval_seconds: int = Field(default=21600, ge=300, le=86400)
+    cricket_completed_sync_interval_seconds: int = Field(default=3600, ge=300, le=86400)
+    cricket_live_stale_seconds: int = Field(default=900, ge=180, le=86400)
+    cricket_fixture_stale_seconds: int = Field(default=86400, ge=3600, le=604800)
+    cricket_scorecard_hit_cost: int = Field(default=10, ge=1, le=50)
+    cricket_scorecard_min_remaining_hits: int = Field(default=10, ge=0, le=100)
 
     @field_validator("secret_key", mode="after")
     @classmethod
@@ -115,10 +149,10 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY must be at least 32 characters long.")
         return SecretStr(raw)
 
-    @field_validator("gemini_api_key", mode="before")
+    @field_validator("gemini_api_key", "cricket_data_api_key", mode="before")
     @classmethod
-    def validate_gemini_api_key(cls, value: object) -> SecretStr | None:
-        """Normalize blank GEMINI_API_KEY values to None."""
+    def validate_optional_api_key(cls, value: object) -> SecretStr | None:
+        """Normalize blank backend API key values to None."""
         if value is None:
             return None
         if isinstance(value, SecretStr):
@@ -126,7 +160,7 @@ class Settings(BaseSettings):
         elif isinstance(value, str):
             raw = value.strip()
         else:
-            raise ValueError("GEMINI_API_KEY must be a string.")
+            raise ValueError("API key must be a string.")
         return SecretStr(raw) if raw else None
 
     @field_validator("database_url", mode="before")
@@ -220,6 +254,36 @@ class Settings(BaseSettings):
         if self.secret_key is None:
             raise AuthConfigurationError("Authentication secret key is not configured.")
         return self.secret_key.get_secret_value()
+
+    def validate_production_redis(self) -> None:
+        """Fail closed at startup if production lacks shared Redis for rate limiting & JWT revocation.
+
+        Inspects existing standard environment variables only (`APP_ENV`, `REDIS_URL`,
+        and optional process-count hints `WEB_CONCURRENCY` / `UVICORN_WORKERS`).
+        """
+        env_name = self.app_env.strip().lower()
+        worker_count = 1
+        for env_key in ("WEB_CONCURRENCY", "UVICORN_WORKERS"):
+            raw = os.getenv(env_key, "").strip()
+            if raw.isdigit():
+                worker_count = max(worker_count, int(raw))
+
+        if env_name in {"production", "prod", "staging"} and not self.is_redis_configured:
+            raise RuntimeError(
+                f"REDIS_URL is required when APP_ENV is {env_name} to enforce shared "
+                "chat rate limiting and cross-instance JWT revocation."
+            )
+        if worker_count > 1 and not self.is_redis_configured:
+            raise RuntimeError(
+                "REDIS_URL is required when running multiple backend workers "
+                "(WEB_CONCURRENCY / UVICORN_WORKERS > 1) to enforce shared chat rate limiting "
+                "and cross-instance JWT revocation."
+            )
+        if not self.is_redis_configured:
+            logger.info(
+                "REDIS_URL not configured in %s single-worker mode; using local fallbacks.",
+                self.app_env,
+            )
 
 
 @lru_cache

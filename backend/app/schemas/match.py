@@ -55,6 +55,9 @@ class InningsScorecardResponse(BaseModel):
     non_striker: str | None = None
     bowler: str | None = None
     target_runs: int | None = None
+    runs_remaining: int | None = None
+    balls_remaining: int | None = None
+    required_run_rate: float | None = None
     scorecard: ScorecardResponse
 
 
@@ -84,6 +87,10 @@ class MatchDetailResponse(MatchSummaryResponse):
 
     bowling_team: TeamSummary | None = None
     overs_limit: int = 20
+    target_runs: int | None = None
+    runs_remaining: int | None = None
+    balls_remaining: int | None = None
+    required_run_rate: float | None = None
     current_scorecard: ScorecardResponse | None = None
     innings: list[InningsScorecardResponse]
     created_at: datetime
@@ -186,3 +193,34 @@ class AskMatchResponse(BaseModel):
     """Grounded Ask the Match answer response."""
 
     answer: str
+
+
+class InningsHighlightItem(BaseModel):
+    """One evidence-supported innings highlight (G2)."""
+
+    category: str
+    title: str
+    detail: str
+    evidence: str
+
+
+class InningsSummaryResponse(BaseModel):
+    """Persisted innings-end AI summary with exactly three supported highlights when completed."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    match_id: str
+    innings_id: UUID
+    innings_number: int
+    source_sequence_boundary: int
+    final_score: int
+    final_wickets: int
+    final_overs: str
+    overview_text: str | None = None
+    highlights: list[InningsHighlightItem]
+    status: Literal["completed", "insufficient_data", "failed"]
+    model_name: str | None = None
+    error_category: str | None = None
+    created_at: datetime
+    updated_at: datetime

@@ -1,7 +1,10 @@
 """Password hashing (Argon2id), password policy, and JWT token helpers."""
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import threading
+import time
 from uuid import UUID, uuid4
 
 from argon2 import PasswordHasher, Type
@@ -146,3 +149,47 @@ def decode_access_token(token: str, settings: Settings | None = None) -> TokenPa
         expires_at=int(payload["exp"]),
         jti=str(jti_raw) if jti_raw is not None else None,
     )
+
+
+class TokenRevocationStore:
+    """Bounded thread-safe server-side JWT jti revocation store for logout invalidation."""
+
+    def __init__(self, max_entries: int = 10_000) -> None:
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        self._revoked: OrderedDict[str, float] = OrderedDict()
+
+    def _prune(self, now_ts: float) -> None:
+        expired = [jti for jti, exp_ts in self._revoked.items() if exp_ts <= now_ts]
+        for jti in expired:
+            self._revoked.pop(jti, None)
+        while len(self._revoked) > self._max_entries:
+            self._revoked.popitem(last=False)
+
+    def revoke(self, jti: str, expires_at: int | float) -> None:
+        now_ts = time.time()
+        with self._lock:
+            self._prune(now_ts)
+            if expires_at > now_ts:
+                self._revoked[jti] = float(expires_at)
+                self._revoked.move_to_end(jti)
+
+    def is_revoked(self, jti: str | None) -> bool:
+        if not jti:
+            return False
+        now_ts = time.time()
+        with self._lock:
+            exp_ts = self._revoked.get(jti)
+            if exp_ts is None:
+                return False
+            if exp_ts <= now_ts:
+                self._revoked.pop(jti, None)
+                return False
+            return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self._revoked.clear()
+
+
+token_revocation_store = TokenRevocationStore()

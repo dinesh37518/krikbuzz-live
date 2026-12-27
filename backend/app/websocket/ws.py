@@ -1,14 +1,16 @@
 """WebSocket endpoint implementing ticket auth and race-safe missed-ball replay."""
 
 import asyncio
+from collections import deque
 import logging
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config import get_settings
 from app.db.session import DatabaseUnavailableError, database_manager
 from app.models.ball import Ball
 from app.models.innings import Innings
@@ -16,7 +18,7 @@ from app.models.match import Match
 from app.models.user import User
 from app.services.matches import to_ball_response
 from app.websocket.hub import MaxConnectionsExceededError, build_ball_event, live_event_hub
-from app.websocket.tickets import ws_ticket_store
+from app.websocket.tickets import WsTicketStoreUnavailableError, ws_ticket_store
 
 logger = logging.getLogger(__name__)
 
@@ -35,11 +37,22 @@ def _load_active_user_role(user_id: UUID) -> str | None:
 
 def _match_exists(match_id: str) -> bool:
     with database_manager.create_session() as db:
+        if ":" in match_id and match_id != "demo":
+            return (
+                db.execute(
+                    text("SELECT id FROM public.external_matches WHERE id = :match_id"),
+                    {"match_id": match_id},
+                ).scalar()
+                is not None
+            )
         return db.scalar(select(Match.id).where(Match.id == match_id)) is not None
 
 
 def _fetch_replay_batch(match_id: str, since: int) -> tuple[int, list[dict[str, Any]]]:
     """Read high-water mark and all persisted balls with since < seq <= high_water_mark."""
+    if ":" in match_id and match_id != "demo":
+        # External matches do not store delivery-level ball rows in public.balls.
+        return 0, []
     with database_manager.create_session() as db:
         hwm_raw = db.scalar(
             select(func.max(Ball.sequence_number)).where(Ball.match_id == match_id)
@@ -84,6 +97,25 @@ def _fetch_gap_range(match_id: str, after_seq: int, before_seq: int) -> list[dic
         ]
 
 
+async def _emit_non_ball_event(
+    websocket: WebSocket,
+    event: dict[str, Any],
+    seen_event_ids: set[str],
+    seen_order: deque[str],
+) -> None:
+    """Emit a non-ball event once per event_id without colliding with ball seq tracking."""
+    event_id = event.get("event_id")
+    if isinstance(event_id, str) and event_id:
+        if event_id in seen_event_ids:
+            return
+        if len(seen_order) == seen_order.maxlen:
+            evicted = seen_order.popleft()
+            seen_event_ids.discard(evicted)
+        seen_order.append(event_id)
+        seen_event_ids.add(event_id)
+    await websocket.send_json(event)
+
+
 async def _emit_ordered_event(
     websocket: WebSocket,
     match_id: str,
@@ -91,11 +123,16 @@ async def _emit_ordered_event(
     last_sent_seq: int,
     *,
     allow_gap_backfill: bool,
+    seen_event_ids: set[str] | None = None,
+    seen_order: deque[str] | None = None,
 ) -> int:
     """Send event if newer than last_sent_seq, backfilling or surfacing any sequence gap."""
     event_type = event.get("type")
     if event_type != "ball":
-        await websocket.send_json(event)
+        if seen_event_ids is not None and seen_order is not None:
+            await _emit_non_ball_event(websocket, event, seen_event_ids, seen_order)
+        else:
+            await websocket.send_json(event)
         return last_sent_seq
 
     raw_seq = event.get("seq")
@@ -172,7 +209,7 @@ async def match_websocket(websocket: WebSocket) -> None:
     raw_since = websocket.query_params.get("since", "0")
     ticket = websocket.query_params.get("ticket")
 
-    if not match_id or len(match_id) > 100:
+    if not match_id or len(match_id) > 160:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid matchId.")
         return
 
@@ -185,7 +222,14 @@ async def match_websocket(websocket: WebSocket) -> None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid since.")
         return
 
-    record = await ws_ticket_store.consume(ticket, match_id=match_id)
+    try:
+        record = await ws_ticket_store.consume(ticket, match_id=match_id)
+    except WsTicketStoreUnavailableError:
+        await websocket.close(
+            code=status.WS_1011_INTERNAL_ERROR,
+            reason="Authentication service unavailable.",
+        )
+        return
     if record is None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized.")
         return
@@ -216,6 +260,8 @@ async def match_websocket(websocket: WebSocket) -> None:
 
     logger.info("WS client connected to match '%s' (since=%d).", match_id, since)
     last_sent_seq = since
+    seen_event_ids: set[str] = set()
+    seen_order: deque[str] = deque(maxlen=256)
     disconnect_task: asyncio.Task[str] | None = None
 
     try:
@@ -265,15 +311,17 @@ async def match_websocket(websocket: WebSocket) -> None:
             )
 
         for non_ball_event in non_ball_buffered:
-            await websocket.send_json(non_ball_event)
+            await _emit_non_ball_event(websocket, non_ball_event, seen_event_ids, seen_order)
 
         # Step 9: Stream live events until client disconnects, slow-client overflow, or shutdown.
+        heartbeat_seconds = get_settings().ws_heartbeat_seconds
         disconnect_task = asyncio.create_task(websocket.receive_text())
         while not sub.overflowed.is_set():
             queue_task = asyncio.create_task(sub.queue.get())
             overflow_task = asyncio.create_task(sub.overflowed.wait())
             done, pending = await asyncio.wait(
                 {queue_task, overflow_task, disconnect_task},
+                timeout=heartbeat_seconds,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             for task in pending:
@@ -284,12 +332,17 @@ async def match_websocket(websocket: WebSocket) -> None:
                     except asyncio.CancelledError:
                         pass
 
+            if not done:
+                await websocket.send_json({"type": "ping", "match_id": match_id})
+                continue
+
             if disconnect_task in done:
                 try:
-                    disconnect_task.result()
+                    raw_msg = disconnect_task.result()
                 except WebSocketDisconnect:
                     break
-                # Ignore unsolicited text frames from clients and keep listening.
+                if isinstance(raw_msg, str) and raw_msg.strip().lower() == "ping":
+                    await websocket.send_json({"type": "pong", "match_id": match_id})
                 disconnect_task = asyncio.create_task(websocket.receive_text())
                 if queue_task not in done:
                     continue
@@ -309,6 +362,8 @@ async def match_websocket(websocket: WebSocket) -> None:
                     event,
                     last_sent_seq,
                     allow_gap_backfill=True,
+                    seen_event_ids=seen_event_ids,
+                    seen_order=seen_order,
                 )
 
         if sub.overflowed.is_set():

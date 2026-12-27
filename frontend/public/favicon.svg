@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="fArc" x1="8" y1="54" x2="54" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06b6d4" />
+      <stop offset="50%" stop-color="#a855f7" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <radialGradient id="fBall" cx="35%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#ff5a6a" />
+      <stop offset="55%" stop-color="#dc2626" />
+      <stop offset="100%" stop-color="#7f1d1d" />
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#090b18" stroke="#9333ea" stroke-opacity="0.7" stroke-width="2" />
+  <!-- Bold sweeping bat-ball arc -->
+  <path d="M12 46 C12 22, 28 12, 48 16 C32 18, 19 28, 16 48 Z" fill="url(#fArc)" />
+  <!-- Bold tilted willow bat mark -->
+  <g transform="translate(26 44) rotate(38)">
+    <rect x="-2.2" y="0" width="4.4" height="10" rx="2" fill="#e2e8f0" />
+    <rect x="-5.2" y="-26" width="10.4" height="27" rx="3" fill="#f3d5a5" stroke="#9a6432" stroke-width="1.2" />
+    <path d="M-5 -8 L5 -14 L5 -9 L-5 -3 Z" fill="#1e293b" />
+  </g>
+  <!-- High-contrast red leather cricket ball readable at 16px -->
+  <circle cx="46" cy="18" r="10.5" fill="url(#fBall)" />
+  <path d="M39 11 C44 16, 48 20, 53 25" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" />
+</svg>

@@ -1,4 +1,4 @@
-"""Pydantic schemas for over predictions, leaderboards, fan chat, and admin overview."""
+"""Pydantic schemas for bucket-based over predictions, leaderboards, chat, and admin overview."""
 
 from datetime import datetime
 from typing import Literal
@@ -6,34 +6,34 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+PredictionBucket = Literal["0-5", "6-10", "11+"]
+ChatModerationStatus = Literal["approved", "pending_review", "flagged", "rejected", "removed"]
+
 
 class CreatePredictionRequest(BaseModel):
-    """Submit a run prediction for an upcoming over in the current innings."""
+    """Submit a bucket prediction for an upcoming over: {'innings':1,'over':2,'bucket':'6-10'}."""
 
     model_config = ConfigDict(extra="forbid")
 
-    target_over_number: int | None = Field(
-        default=None,
-        ge=0,
-        le=49,
-        description="Zero-based target over index (e.g., 0 = Over 1). Defaults to the next open over.",
-    )
-    predicted_runs: int = Field(ge=0, le=60, description="Predicted total runs (including extras) in that over.")
+    innings: int = Field(ge=1, le=2, description="1-based innings number (must match current innings).")
+    over: int = Field(ge=1, le=50, description="1-based display over number (e.g., over=2 targets balls.over_number=1).")
+    bucket: PredictionBucket = Field(description="Predicted run bucket: '0-5', '6-10', or '11+'.")
 
 
 class PredictionResponse(BaseModel):
-    """Persisted user over prediction."""
+    """Persisted user over-bucket prediction."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     match_id: str
     innings_id: UUID
-    innings_number: int
+    innings: int
+    over: int
     user_id: UUID
-    target_over_number: int
-    predicted_runs: int
+    bucket: PredictionBucket
     actual_runs: int | None = None
+    actual_bucket: PredictionBucket | None = None
     points_awarded: int
     status: Literal["pending", "scored", "void"]
     scored_at: datetime | None = None
@@ -45,8 +45,8 @@ class PredictionListResponse(BaseModel):
     """User's predictions plus current server-side open over window metadata."""
 
     match_id: str
-    current_innings_number: int | None = None
-    open_target_over_number: int | None = None
+    current_innings: int | None = None
+    open_over: int | None = None
     predictions: list[PredictionResponse]
 
 
@@ -59,6 +59,7 @@ class LeaderboardEntryResponse(BaseModel):
     total_points: int
     scored_predictions: int
     exact_hits: int
+    adjacent_hits: int = 0
 
 
 class LeaderboardResponse(BaseModel):
@@ -93,25 +94,57 @@ class ChatMessageResponse(BaseModel):
     user_name: str
     user_role: Literal["fan", "admin"]
     body: str
-    moderation_status: Literal["approved", "flagged", "removed"]
+    moderation_status: ChatModerationStatus
     moderation_reason: str | None = None
+    reviewed_by: UUID | None = None
+    reviewed_at: datetime | None = None
     created_at: datetime
+    seq: int | None = None
+    moderation_rev: int | None = None
+
+
+class ChatRemovalTombstone(BaseModel):
+    """UUID-only removal tombstone paired with its exact moderation revision."""
+
+    id: UUID
+    moderation_rev: int
 
 
 class ChatHistoryResponse(BaseModel):
-    """Ordered fan chat history for a match."""
+    """Ordered fan chat history with independent seq and moderation_rev cursors."""
 
     match_id: str
     messages: list[ChatMessageResponse]
+    has_more: bool = False
+    has_more_messages: bool = False
+    has_more_mod_changes: bool = False
+    oldest_seq: int | None = None
+    latest_seq: int | None = None
+    latest_mod_rev: int | None = None
+    removed_message_ids: list[UUID] = Field(default_factory=list)
+    removed_tombstones: list[ChatRemovalTombstone] = Field(default_factory=list)
+    cursor_supported: bool = False
 
 
 class ModerateChatRequest(BaseModel):
-    """Admin moderation update for a fan chat message."""
+    """Admin moderation decision for a chat message."""
 
     model_config = ConfigDict(extra="forbid")
 
-    moderation_status: Literal["approved", "removed"]
+    moderation_status: Literal["approved", "rejected", "removed"]
     moderation_reason: str | None = Field(default=None, max_length=200)
+
+
+class ModerationQueueResponse(BaseModel):
+    """Paginated admin moderation queue response with pending_review count."""
+
+    items: list[ChatMessageResponse]
+    total: int
+    pending_review_count: int
+    page: int
+    page_size: int
+    has_more: bool
+    status_filter: Literal["all", "pending_review", "flagged", "rejected", "removed", "approved"]
 
 
 class AdminOverviewResponse(BaseModel):
@@ -126,4 +159,6 @@ class AdminOverviewResponse(BaseModel):
     total_users: int
     total_predictions: int
     total_chat_messages: int
+    pending_review_count: int = 0
+    moderation_queue_total: int = 0
     flagged_or_removed_messages: list[ChatMessageResponse]

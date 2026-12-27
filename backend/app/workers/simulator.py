@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.db.session import DatabaseManager, DatabaseUnavailableError, database_manager
 from app.services.matches import MatchNotFoundError, to_ball_response
+from app.services.innings_summary import generate_innings_summary
 from app.services.predictions import ScoredPredictionEvent, score_completed_overs
 from app.services.simulator import DEMO_MATCH_ID, SimulationStepResult, generate_next_demo_ball
 from app.websocket.hub import LiveEventHub, build_ball_event, live_event_hub
@@ -162,6 +163,18 @@ class DemoSimulatorWorker:
                 logger.warning("Prediction scoring failed (%s).", type(exc).__name__)
                 return []
 
+    async def _generate_innings_summary_bg(self, match_id: str, innings_number: int) -> None:
+        try:
+            with self._db_manager.create_session() as session:
+                await generate_innings_summary(session, match_id, innings_number)
+        except Exception as exc:
+            logger.warning(
+                "Async innings summary failed for '%s' inn=%d (%s).",
+                match_id,
+                innings_number,
+                type(exc).__name__,
+            )
+
     async def _run_loop(self) -> None:
         try:
             while not self._stop_event.is_set():
@@ -183,10 +196,15 @@ class DemoSimulatorWorker:
                                 scored.match_id,
                                 {
                                     "type": "prediction_scored",
+                                    "event_id": (
+                                        f"prediction_scored:{scored.match_id}:"
+                                        f"{scored.innings_number}:{scored.target_over_number}"
+                                    ),
                                     "match_id": scored.match_id,
-                                    "innings_number": scored.innings_number,
-                                    "target_over_number": scored.target_over_number,
+                                    "innings": scored.innings_number,
+                                    "over": scored.over,
                                     "actual_runs": scored.actual_runs,
+                                    "actual_bucket": scored.actual_bucket,
                                     "scored_count": scored.scored_count,
                                 },
                             )
@@ -197,6 +215,13 @@ class DemoSimulatorWorker:
                                     match_id=result.ball.match_id,
                                     ball_id=result.ball.id,
                                     sequence_number=result.ball.sequence_number,
+                                )
+                            )
+                        if result.innings_completed:
+                            asyncio.create_task(
+                                self._generate_innings_summary_bg(
+                                    result.ball.match_id,
+                                    result.innings_number,
                                 )
                             )
                         if result.match_completed:

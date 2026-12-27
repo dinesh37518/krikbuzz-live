@@ -4,9 +4,15 @@ services:
     runtime: python
     rootDir: backend
     buildCommand: pip install -r requirements.txt
+    # Keep a single worker unless WEB_CONCURRENCY/UVICORN_WORKERS is also set and REDIS_URL is configured.
+    # If scaling with `uvicorn --workers N`, pair it with APP_ENV=production/staging or WEB_CONCURRENCY=N.
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /api/health
+    # Readiness check verifies live PostgreSQL connectivity (503 when DB is unreachable).
+    # Switch to /api/health if you prefer pure process liveness independent of DB blips.
+    healthCheckPath: /api/health/ready
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.3
       - key: APP_ENV
         value: production
       - key: API_V1_PREFIX
@@ -19,13 +25,47 @@ services:
         sync: false
       - key: ACCESS_TOKEN_EXPIRE_MINUTES
         value: "60"
+      # Required (startup fails closed) when APP_ENV is production/staging or running multiple workers
+      # (WEB_CONCURRENCY / UVICORN_WORKERS > 1, including `uvicorn --workers N`).
       - key: REDIS_URL
         sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
       - key: SIMULATOR_ENABLED
-        value: "true"
+        value: "false"
       - key: COMMENTARY_ENABLED
         value: "true"
+      - key: ASK_RATE_LIMIT_PER_MINUTE
+        value: "15"
+      - key: CHAT_RATE_LIMIT_MAX_MESSAGES
+        value: "5"
+      - key: CHAT_RATE_LIMIT_WINDOW_SECONDS
+        value: "10"
+      - key: WS_MAX_CONNECTIONS
+        value: "200"
+      - key: WS_HEARTBEAT_SECONDS
+        value: "25"
+      # Global real cricket data provider (free CricketData.org API — set key in Render dashboard).
+      - key: CRICKET_DATA_API_KEY
+        sync: false
+      - key: CRICKET_DATA_PROVIDER
+        value: cricketdata
+      - key: CRICKET_SYNC_ENABLED
+        value: "true"
+      # Production intentionally overrides config.py's 60s default to 300s to conserve the
+      # CricketData.org free-tier quota (100 hits/day: 60s burns ~60 hits/hr during live play,
+      # whereas 300s uses ~12 hits/hr, preserving headroom for fixtures and scorecards).
+      - key: CRICKET_LIVE_REFRESH_INTERVAL_SECONDS
+        value: "300"
+      - key: CRICKET_LIVE_LOW_QUOTA_INTERVAL_SECONDS
+        value: "900"
+      - key: CRICKET_LIVE_CRITICAL_QUOTA_INTERVAL_SECONDS
+        value: "1800"
+      - key: CRICKET_MIN_RESERVE_HITS
+        value: "5"
+      - key: CRICKET_SCORECARD_HIT_COST
+        value: "10"
+      - key: CRICKET_SCORECARD_MIN_REMAINING_HITS
+        value: "15"
