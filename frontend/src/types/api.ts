@@ -364,6 +364,14 @@ export interface GlobalDiagnosticsResponse {
   last_successful_fetch_at: string | null;
   last_attempted_fetch_at: string | null;
   next_scheduled_refresh_at: string | null;
+  local_last_live_sync_at?: string | null;
+  local_cache_age_seconds?: number | null;
+  shared_last_live_sync_at?: string | null;
+  shared_last_attempted_fetch_at?: string | null;
+  shared_next_scheduled_refresh_at?: string | null;
+  standby_last_hydrated_at?: string | null;
+  standby_hydration_status?: "not_attempted" | "ok" | "skipped_memory_mode" | "error";
+  standby_hydration_error?: string | null;
   current_refresh_interval_seconds: number | null;
   fixture_refresh_interval_seconds: number;
   live_match_count: number;

@@ -121,6 +121,14 @@ class GlobalDiagnosticsResponse(BaseModel):
     last_successful_fetch_at: datetime | None = None
     last_attempted_fetch_at: datetime | None = None
     next_scheduled_refresh_at: datetime | None = None
+    local_last_live_sync_at: datetime | None = None
+    local_cache_age_seconds: int | None = None
+    shared_last_live_sync_at: datetime | None = None
+    shared_last_attempted_fetch_at: datetime | None = None
+    shared_next_scheduled_refresh_at: datetime | None = None
+    standby_last_hydrated_at: datetime | None = None
+    standby_hydration_status: Literal["not_attempted", "ok", "skipped_memory_mode", "error"] = "not_attempted"
+    standby_hydration_error: str | None = None
     current_refresh_interval_seconds: int | None = None
     fixture_refresh_interval_seconds: int
     live_match_count: int

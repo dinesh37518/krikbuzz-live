@@ -99,6 +99,9 @@ _AUTO_SCORECARD_LIVE_RESERVE_HITS = 25
 _AUTO_SCORECARD_GLOBAL_SPACING_SECONDS = 900.0
 _SPORTSCORE_SCORECARD_GLOBAL_SPACING_SECONDS = 20.0
 _SPORTSCORE_IDLE_REFRESH_SECONDS = 300.0
+_STANDBY_DB_REFRESH_INTERVAL_SECONDS = 30.0
+_STANDBY_DB_REFRESH_ERROR_BACKOFF_BASE_SECONDS = 15.0
+_STANDBY_DB_REFRESH_ERROR_BACKOFF_MAX_SECONDS = 60.0
 _AUTO_SCORECARD_GLOBAL_CACHE_KEY = "scorecard-auto-global-cooldown"
 _SPORTSCORE_SCORECARD_GLOBAL_CACHE_KEY = "scorecard-auto-global-cooldown:sportscore"
 _SPORTSCORE_SCORECARD_RETRY_CACHE_PREFIX = "scorecard-auto-retry:sportscore:"
@@ -650,6 +653,48 @@ def is_regressive_live_snapshot(existing: ExternalMatch, incoming: ExternalMatch
     return False
 
 
+def _should_keep_existing_on_db_merge(existing: ExternalMatch, incoming: ExternalMatch) -> bool:
+    """Protect newer in-memory match snapshots from being overwritten by older DB rows."""
+    ex_fetch = _ensure_utc_datetime(existing.last_provider_fetch_at)
+    in_fetch = _ensure_utc_datetime(incoming.last_provider_fetch_at)
+    ex_prov = _ensure_utc_datetime(existing.provider_updated_at)
+    in_prov = _ensure_utc_datetime(incoming.provider_updated_at)
+
+    if existing.match_status == "live" and incoming.match_status in {"upcoming", "postponed"}:
+        if ex_prov is not None and in_prov is not None:
+            return in_prov <= ex_prov
+        if ex_fetch is None or in_fetch is None:
+            return True
+        return in_fetch <= ex_fetch
+
+    if existing.match_status != incoming.match_status:
+        return False
+
+    if existing.match_status == "live":
+        ex_inn, ex_balls, ex_runs = _match_progress_key(existing)
+        in_inn, in_balls, in_runs = _match_progress_key(incoming)
+        ex_wkts = sum((s.wickets or 0) for s in existing.scores)
+        in_wkts = sum((s.wickets or 0) for s in incoming.scores)
+        advanced = (
+            in_inn > ex_inn
+            or in_balls > ex_balls
+            or in_runs > ex_runs
+            or (in_balls == ex_balls and in_runs == ex_runs and in_wkts > ex_wkts)
+        )
+        if advanced:
+            return False
+
+    if ex_prov is not None and in_prov is not None:
+        if ex_prov > in_prov:
+            return True
+        if in_prov > ex_prov:
+            return False
+
+    if ex_fetch is not None and (in_fetch is None or ex_fetch > in_fetch):
+        return True
+    return False
+
+
 class CricketDataSyncService:
     """Manages provider polling, deduplicated real match storage, and safe caching.
 
@@ -705,6 +750,20 @@ class CricketDataSyncService:
         self._last_attempted_fetch_at: datetime | None = None
         self._next_live_refresh_at: datetime | None = None
         self._next_fixture_refresh_at: datetime | None = None
+        # Shared leader timestamps mirrored from Redis (never proof that local RAM is fresh).
+        self._shared_last_live_sync_at: datetime | None = None
+        self._shared_last_fixture_sync_at: datetime | None = None
+        self._shared_last_completed_sync_at: datetime | None = None
+        self._shared_last_attempted_fetch_at: datetime | None = None
+        self._shared_next_live_refresh_at: datetime | None = None
+        self._shared_next_fixture_refresh_at: datetime | None = None
+        # Standby read-only PostgreSQL hydration state.
+        self._standby_last_hydrated_at: datetime | None = None
+        self._standby_hydration_status: Literal["not_attempted", "ok", "skipped_memory_mode", "error"] = "not_attempted"
+        self._standby_hydration_error: str | None = None
+        self._standby_hydration_attempts: int = 0
+        self._standby_next_hydration_monotonic: float = 0.0
+        self._standby_last_seen_shared_sync_at: datetime | None = None
         self._current_refresh_interval_seconds: int | None = None
         self._scheduler_state: SchedulerState = "idle"
         self._consecutive_errors: int = 0
@@ -919,6 +978,7 @@ class CricketDataSyncService:
         incoming: list[ExternalMatch],
         *,
         track_dirty: bool = True,
+        prefer_newer_timestamps: bool = False,
     ) -> None:
         """Caller must hold self._cache_lock."""
         for item in incoming:
@@ -980,6 +1040,9 @@ class CricketDataSyncService:
                 )
                 continue
 
+            if prefer_newer_timestamps and _should_keep_existing_on_db_merge(existing, item):
+                continue
+
             # Preserve verified cricScore/completed/abandoned state over contradictory fixtures.
             existing_terminal = existing.match_status in {"completed", "abandoned", "postponed"}
             incoming_terminal = item.match_status in {"completed", "abandoned", "postponed"}
@@ -1008,6 +1071,11 @@ class CricketDataSyncService:
                 venue=item.venue or existing.venue,
                 country=item.country or existing.country,
                 toss_info=item.toss_info or existing.toss_info,
+                provider_updated_at=(
+                    item.provider_updated_at or existing.provider_updated_at
+                    if prefer_newer_timestamps
+                    else item.provider_updated_at
+                ),
                 scheduled_at=sched_at,
                 scheduled_has_time=sched_has_time,
                 match_number_label=item.match_number_label or existing.match_number_label,
@@ -1312,7 +1380,11 @@ class CricketDataSyncService:
         # Perform all DB reads and raw DB hashing outside _cache_lock/_dirty_lock.
         db_fps = self._build_db_content_fingerprints(records)
         with self._cache_lock:
-            self._upsert_matches_unlocked(records, track_dirty=False)
+            self._upsert_matches_unlocked(
+                records,
+                track_dirty=False,
+                prefer_newer_timestamps=True,
+            )
             self._seed_persisted_fingerprints_unlocked(db_fps=db_fps, reset_existing=False)
             verified_count = len(self._matches_by_id)
             quarantined_count = len(self._quarantined_by_id)
@@ -1324,11 +1396,22 @@ class CricketDataSyncService:
                 self._scorecards_by_id[match_id] = db_sc
                 if db_prog is not None:
                     self._scorecard_progress_by_id[match_id] = db_prog
-            elif db_prog is not None and (local_prog is None or db_prog >= local_prog):
-                db_dt = _ensure_utc_datetime(db_sc.fetched_at)
-                local_dt = _ensure_utc_datetime(local_sc.fetched_at)
-                if db_dt is None or local_dt is None or db_dt >= local_dt:
-                    self._scorecards_by_id[match_id] = db_sc
+                continue
+            db_dt = _ensure_utc_datetime(db_sc.fetched_at)
+            local_dt = _ensure_utc_datetime(local_sc.fetched_at)
+            should_replace = False
+            if db_prog is not None and local_prog is not None:
+                if db_prog > local_prog:
+                    should_replace = db_dt is None or local_dt is None or db_dt >= local_dt
+                elif db_prog == local_prog:
+                    should_replace = db_dt is not None and (local_dt is None or db_dt > local_dt)
+            elif db_prog is not None and local_prog is None:
+                should_replace = db_dt is None or local_dt is None or db_dt >= local_dt
+            else:
+                should_replace = db_dt is not None and (local_dt is None or db_dt > local_dt)
+            if should_replace:
+                self._scorecards_by_id[match_id] = db_sc
+                if db_prog is not None:
                     self._scorecard_progress_by_id[match_id] = db_prog
 
         if state is not None:
@@ -1448,6 +1531,221 @@ class CricketDataSyncService:
             database_manager.recover(cfg)
             self.restore_from_database(cfg, recovering=True)
             return self._db_persistence_enabled
+        finally:
+            self._db_recovery_lock.release()
+
+    def _local_latest_match_fetch_at(self) -> datetime | None:
+        """Return the newest local active-provider live match fetch timestamp (or local sync time)."""
+        active_provider = self._provider.provider_name
+        with self._cache_lock:
+            live_fetches = [
+                dt
+                for m in self._matches_by_id.values()
+                if m.provider == active_provider
+                and m.match_status == "live"
+                and (dt := _ensure_utc_datetime(m.last_provider_fetch_at)) is not None
+            ]
+        if live_fetches:
+            return max(live_fetches)
+        return _ensure_utc_datetime(self._last_live_sync_at)
+
+    def _compute_local_cache_freshness(
+        self,
+        cached_matches: list[ExternalMatch],
+        *,
+        active_provider: str,
+        now_utc: datetime,
+    ) -> tuple[datetime | None, int | None]:
+        """Compute true local cache timestamp & age from in-memory active-provider live matches.
+
+        Uses the oldest active-provider live match fetch timestamp when live matches exist so a
+        frozen subset of matches is never hidden by a leader's shared timestamp. Falls back to
+        this instance's local/DB-hydrated last_live_sync_at when no live matches are cached.
+        """
+        active_live = [
+            m
+            for m in cached_matches
+            if m.provider == active_provider and m.match_status == "live"
+        ]
+        ref_dt: datetime | None
+        if active_live:
+            live_fetches = [_ensure_utc_datetime(m.last_provider_fetch_at) for m in active_live]
+            if any(dt is None for dt in live_fetches):
+                return None, None
+            ref_dt = min(dt for dt in live_fetches if dt is not None)
+        else:
+            ref_dt = _ensure_utc_datetime(self._last_live_sync_at)
+        if ref_dt is None:
+            return None, None
+        if ref_dt > now_utc + timedelta(seconds=60):
+            return ref_dt, None
+        return ref_dt, max(0, int((now_utc - ref_dt).total_seconds()))
+
+    def _expected_schedule_scope(self, cfg: Settings | None = None) -> str | None:
+        """Return the active provider's Redis schedule scope without mutating instance state."""
+        if not self._is_telemetry_quota_provider():
+            return "sportscore"
+        if self._active_quota_key_scope is not None:
+            return self._active_quota_key_scope
+        settings = cfg or get_settings()
+        return compute_api_key_scope(settings.cricket_data_api_key)
+
+    def _is_schedule_scope_compatible(
+        self,
+        sched: SharedScheduleSnapshot | None,
+        *,
+        cfg: Settings | None = None,
+    ) -> bool:
+        """True only when a shared schedule snapshot belongs to the active provider scope."""
+        if sched is None:
+            return False
+        expected_scope = self._expected_schedule_scope(cfg)
+        if expected_scope is None:
+            return False
+        return sched.quota_key_scope == expected_scope
+
+    def _should_refresh_standby_db(
+        self,
+        *,
+        shared_sched: SharedScheduleSnapshot | None = None,
+        cfg: Settings | None = None,
+        now_monotonic: float | None = None,
+    ) -> bool:
+        """Return True when a standby instance should pull read-only state from PostgreSQL."""
+        mono_now = time.monotonic() if now_monotonic is None else now_monotonic
+        if mono_now >= self._standby_next_hydration_monotonic:
+            return True
+        if self._standby_hydration_status == "error":
+            return False
+        shared_sync_at = _ensure_utc_datetime(self._shared_last_live_sync_at)
+        if (
+            self._is_schedule_scope_compatible(shared_sched, cfg=cfg)
+            and shared_sched is not None
+            and shared_sched.last_live_sync_at
+        ):
+            try:
+                parsed = _ensure_utc_datetime(
+                    datetime.fromisoformat(shared_sched.last_live_sync_at.replace("Z", "+00:00"))
+                )
+            except ValueError:
+                parsed = None
+            if parsed is not None and (shared_sync_at is None or parsed > shared_sync_at):
+                shared_sync_at = parsed
+        if shared_sync_at is None:
+            return False
+        if (
+            self._standby_last_seen_shared_sync_at is not None
+            and shared_sync_at <= self._standby_last_seen_shared_sync_at
+        ):
+            return False
+        local_latest = self._local_latest_match_fetch_at()
+        return local_latest is None or shared_sync_at > local_latest
+
+    def _record_standby_hydration_error(self, reason: str) -> None:
+        self._standby_hydration_attempts += 1
+        exponent = min(max(self._standby_hydration_attempts - 1, 0), 2)
+        delay = min(
+            _STANDBY_DB_REFRESH_ERROR_BACKOFF_BASE_SECONDS * (2 ** exponent),
+            _STANDBY_DB_REFRESH_ERROR_BACKOFF_MAX_SECONDS,
+        )
+        previous_status = self._standby_hydration_status
+        previous_error = self._standby_hydration_error
+        self._standby_hydration_status = "error"
+        self._standby_hydration_error = reason
+        self._standby_next_hydration_monotonic = time.monotonic() + delay
+        if previous_status != "error" or previous_error != reason:
+            self._recent_errors.append(
+                {
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "category": "standby_db_hydration",
+                    "message": f"Standby PostgreSQL cache refresh failed ({reason}); retrying in {int(delay)}s.",
+                }
+            )
+            if len(self._recent_errors) > 20:
+                self._recent_errors = self._recent_errors[-20:]
+
+    def _refresh_standby_from_database_sync(
+        self,
+        cfg: Settings | None = None,
+    ) -> Literal["ok", "skipped_memory_mode", "busy", "error"]:
+        """Read-only PostgreSQL refresh for standby instances; never calls external providers."""
+        settings = cfg or get_settings()
+        if not settings.is_database_configured:
+            self._standby_hydration_status = "skipped_memory_mode"
+            self._standby_hydration_error = None
+            self._standby_hydration_attempts = 0
+            self._standby_next_hydration_monotonic = (
+                time.monotonic() + _STANDBY_DB_REFRESH_INTERVAL_SECONDS
+            )
+            return "skipped_memory_mode"
+        if not self._db_recovery_lock.acquire(blocking=False):
+            return "busy"
+        observed_shared_sync = _ensure_utc_datetime(self._shared_last_live_sync_at)
+        try:
+            if self._db_persistence_state == "degraded" or not database_manager.is_connected:
+                if not database_manager.recover(settings):
+                    reason = "DatabaseUnavailableError"
+                    self._record_db_recovery_failure(reason)
+                    self._record_standby_hydration_error(reason)
+                    logger.warning(
+                        "Standby PostgreSQL recovery unavailable (%s); keeping cached matches intact.",
+                        reason,
+                    )
+                    return "error"
+            with database_manager.create_session() as db:
+                if not external_tables_exist(db):
+                    self._db_persistence_configured = False
+                    self._db_persistence_enabled = False
+                    self._db_persistence_state = "memory_mode"
+                    self._persistence_mode = "memory"
+                    self._reset_db_recovery_backoff()
+                    self._standby_hydration_status = "skipped_memory_mode"
+                    self._standby_hydration_error = None
+                    self._standby_hydration_attempts = 0
+                    self._standby_next_hydration_monotonic = (
+                        time.monotonic() + _STANDBY_DB_REFRESH_INTERVAL_SECONDS
+                    )
+                    return "skipped_memory_mode"
+                verified, quarantined, sc_count = self._merge_recovered_database_state(db)
+            self._db_persistence_configured = True
+            self._db_persistence_enabled = True
+            self._db_persistence_state = "database"
+            self._persistence_mode = "database"
+            self._reset_db_recovery_backoff()
+            self._standby_last_hydrated_at = datetime.now(timezone.utc)
+            self._standby_hydration_status = "ok"
+            self._standby_hydration_error = None
+            self._standby_hydration_attempts = 0
+            self._standby_next_hydration_monotonic = (
+                time.monotonic() + _STANDBY_DB_REFRESH_INTERVAL_SECONDS
+            )
+            if observed_shared_sync is not None and (
+                self._standby_last_seen_shared_sync_at is None
+                or observed_shared_sync > self._standby_last_seen_shared_sync_at
+            ):
+                self._standby_last_seen_shared_sync_at = observed_shared_sync
+            logger.debug(
+                "Standby refreshed %d verified external matches (%d quarantined) and %d scorecards from PostgreSQL.",
+                verified,
+                quarantined,
+                sc_count,
+            )
+            return "ok"
+        except (DatabaseUnavailableError, SQLAlchemyError, OSError) as exc:
+            reason = type(exc).__name__
+            is_connection_failure = isinstance(
+                exc,
+                (DatabaseUnavailableError, OperationalError, InterfaceError, OSError),
+            ) or bool(getattr(exc, "connection_invalidated", False))
+            if is_connection_failure:
+                database_manager.mark_disconnected(reason=reason)
+                self._record_db_recovery_failure(reason)
+            self._record_standby_hydration_error(reason)
+            logger.warning(
+                "Standby PostgreSQL cache refresh failed (%s); keeping cached matches intact.",
+                reason,
+            )
+            return "error"
         finally:
             self._db_recovery_lock.release()
 
@@ -3056,7 +3354,12 @@ class CricketDataSyncService:
                         )
                 return True, len(res.matches), "Daily quota telemetry initialized from provider."
 
-    def _merge_shared_schedule(self, sched: SharedScheduleSnapshot | None) -> None:
+    def _merge_shared_schedule(
+        self,
+        sched: SharedScheduleSnapshot | None,
+        *,
+        mirror_to_local: bool = True,
+    ) -> None:
         if sched is None:
             return
         if (
@@ -3083,14 +3386,31 @@ class CricketDataSyncService:
                 return inc
             return c
 
-        self._last_live_sync_at = _keep_latest(self._last_live_sync_at, _parse_iso(sched.last_live_sync_at))
-        self._last_fixture_sync_at = _keep_latest(self._last_fixture_sync_at, _parse_iso(sched.last_fixture_sync_at))
-        self._last_completed_sync_at = _keep_latest(self._last_completed_sync_at, _parse_iso(sched.last_completed_sync_at))
-        self._last_attempted_fetch_at = _keep_latest(self._last_attempted_fetch_at, _parse_iso(sched.last_attempted_fetch_at))
+        parsed_live = _parse_iso(sched.last_live_sync_at)
+        parsed_fixture = _parse_iso(sched.last_fixture_sync_at)
+        parsed_completed = _parse_iso(sched.last_completed_sync_at)
+        parsed_attempted = _parse_iso(sched.last_attempted_fetch_at)
         parsed_next_live = _parse_iso(sched.next_live_refresh_at)
+        parsed_next_fixture = _parse_iso(sched.next_fixture_refresh_at)
+
+        self._shared_last_live_sync_at = _keep_latest(self._shared_last_live_sync_at, parsed_live)
+        self._shared_last_fixture_sync_at = _keep_latest(self._shared_last_fixture_sync_at, parsed_fixture)
+        self._shared_last_completed_sync_at = _keep_latest(self._shared_last_completed_sync_at, parsed_completed)
+        self._shared_last_attempted_fetch_at = _keep_latest(self._shared_last_attempted_fetch_at, parsed_attempted)
+        if parsed_next_live is not None:
+            self._shared_next_live_refresh_at = _keep_latest(self._shared_next_live_refresh_at, parsed_next_live)
+        if parsed_next_fixture is not None:
+            self._shared_next_fixture_refresh_at = _keep_latest(self._shared_next_fixture_refresh_at, parsed_next_fixture)
+
+        if not mirror_to_local:
+            return
+
+        self._last_live_sync_at = _keep_latest(self._last_live_sync_at, parsed_live)
+        self._last_fixture_sync_at = _keep_latest(self._last_fixture_sync_at, parsed_fixture)
+        self._last_completed_sync_at = _keep_latest(self._last_completed_sync_at, parsed_completed)
+        self._last_attempted_fetch_at = _keep_latest(self._last_attempted_fetch_at, parsed_attempted)
         if parsed_next_live is not None:
             self._next_live_refresh_at = _keep_latest(self._next_live_refresh_at, parsed_next_live)
-        parsed_next_fixture = _parse_iso(sched.next_fixture_refresh_at)
         if parsed_next_fixture is not None:
             self._next_fixture_refresh_at = _keep_latest(self._next_fixture_refresh_at, parsed_next_fixture)
         if sched.error_category:
@@ -3233,6 +3553,11 @@ class CricketDataSyncService:
                     "refresh_skip_reason": skip_reason,
                 }
             )
+        local_last_live_sync_at, local_cache_age_seconds = self._compute_local_cache_freshness(
+            cached_matches,
+            active_provider=active_provider,
+            now_utc=now_utc,
+        )
         return {
             "provider": snap.provider,
             "is_configured": snap.is_configured,
@@ -3241,6 +3566,14 @@ class CricketDataSyncService:
             "last_successful_fetch_at": snap.last_live_sync_at,
             "last_attempted_fetch_at": self._last_attempted_fetch_at,
             "next_scheduled_refresh_at": self._next_live_refresh_at,
+            "local_last_live_sync_at": local_last_live_sync_at,
+            "local_cache_age_seconds": local_cache_age_seconds,
+            "shared_last_live_sync_at": self._shared_last_live_sync_at,
+            "shared_last_attempted_fetch_at": self._shared_last_attempted_fetch_at,
+            "shared_next_scheduled_refresh_at": self._shared_next_live_refresh_at,
+            "standby_last_hydrated_at": self._standby_last_hydrated_at,
+            "standby_hydration_status": self._standby_hydration_status,
+            "standby_hydration_error": self._standby_hydration_error,
             "current_refresh_interval_seconds": self._current_refresh_interval_seconds,
             "fixture_refresh_interval_seconds": cfg.cricket_fixture_sync_interval_seconds,
             "live_match_count": snap.live_match_count,
@@ -5513,15 +5846,21 @@ class CricketDataSyncService:
                         self._next_live_refresh_at = None
                         self._current_refresh_interval_seconds = None
                     elif lease_status == "busy" or active_lease is None:
-                        # Standby instance: serve cached data only, mirror shared state for diagnostics.
+                        # Standby instance: serve cached data only, mirror shared schedule separately
+                        # without claiming local freshness, and periodically hydrate read-only from
+                        # PostgreSQL so matches & scorecards stay current with the active leader.
                         schedule_initialized = False
                         init_retry_attempts = 0
                         next_schedule_init_retry = 0.0
                         next_live = None
                         next_fixture = None
+                        self._current_refresh_interval_seconds = None
                         if self._is_telemetry_quota_provider():
                             self._mirror_shared_quota(await self._coordinator.read_quota())
-                        self._merge_shared_schedule(await self._coordinator.read_schedule())
+                        shared_sched = await self._coordinator.read_schedule()
+                        self._merge_shared_schedule(shared_sched, mirror_to_local=False)
+                        if self._should_refresh_standby_db(shared_sched=shared_sched, cfg=cfg):
+                            await asyncio.to_thread(self._refresh_standby_from_database_sync, cfg)
                     else:
                         # Valid leader: seed quota only if today's Redis key is absent, then mirror shared state.
                         if not schedule_initialized:
@@ -5765,6 +6104,12 @@ class CricketDataSyncService:
 
                 # Wake promptly for upcoming live/fixture (and SportScore scorecard/dropped-live) deadlines while renewing leader <=30s.
                 sleep_timeout = float(LEADER_RENEW_INTERVAL_SECONDS)
+                if (
+                    not self._coordinator.is_leader
+                    and self._standby_hydration_status == "error"
+                ):
+                    backoff_wait = max(1.0, self._standby_next_hydration_monotonic - time.monotonic())
+                    sleep_timeout = min(sleep_timeout, backoff_wait)
                 if self._coordinator.is_leader and schedule_initialized:
                     loop_now = asyncio.get_running_loop().time()
                     deadlines = [d for d in (next_live, next_fixture) if d is not None]

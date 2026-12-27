@@ -47,18 +47,17 @@ services:
         value: "200"
       - key: WS_HEARTBEAT_SECONDS
         value: "25"
-      # Global real cricket data provider (free CricketData.org API — set key in Render dashboard).
+      # Global real cricket data provider (SportScore active; keep CricketData.org key for rollback).
       - key: CRICKET_DATA_API_KEY
         sync: false
       - key: CRICKET_DATA_PROVIDER
-        value: cricketdata
+        value: sportscore
       - key: CRICKET_SYNC_ENABLED
         value: "true"
-      # Production intentionally overrides config.py's 60s default to 300s to conserve the
-      # CricketData.org free-tier quota (100 hits/day: 60s burns ~60 hits/hr during live play,
-      # whereas 300s uses ~12 hits/hr, preserving headroom for fixtures and scorecards).
+      # SportScore has no per-request daily hit cap, so production polls live matches every 60s.
+      # If rolling back to CricketData.org free tier (100 hits/day), consider raising this interval.
       - key: CRICKET_LIVE_REFRESH_INTERVAL_SECONDS
-        value: "300"
+        value: "60"
       - key: CRICKET_LIVE_LOW_QUOTA_INTERVAL_SECONDS
         value: "900"
       - key: CRICKET_LIVE_CRITICAL_QUOTA_INTERVAL_SECONDS
